@@ -58,13 +58,20 @@ status = decision.http_status()  # 200 for a Permit, 403 for anything else
 
 The section is off unless present. A section without `mode` is `local`. `pdpUrl` defaults to the identity provider's entityID (the realm issuer, `/realm/<id>` included). `application` defaults to `realm`. `signals` is the library's. `tlsCa` is `idpCa`. The PEP's key must be its own: `RelyingParty` refuses `pep.assertionKey` equal to `privateKey`, and `SignalsReceiver` refuses it equal to the receiver's TLS client key, both by JWK thumbprint. Only the claims the realm's AuthZEN catalogue declares are sent. The subject id is the `name` claim, else the NameID. `nameidentifier` is the opaque sub and is never the id. Every PEP failure (no policy yet, iya-sts unreachable, an engine fault) is Unavailable, and `http_status()` answers 403 like a Deny. `decide` does not throw once `iya_pep` is installed. A `SignalsReceiver` given the PEP asks its stream for `pep-policies-changed`, adds the application as an opaque subject that is never removed, and tells the PEP whether the stream is `requested`, `excluded` or `down`. The demo protects `/orders/{id}` and `/attribute-protected` and answers each with the decision's `http_status()` after its own 401 for no sign-in.
 
+## Thread safety
+
+- **One `RelyingParty` is shared by every request thread.** `login`, `handle_reply`, `logout`, `metadata` and the PEP calls may be called from any number of threads at once. An assertion is accepted once even when several threads present it together: `MemoryReplayCache` checks and records in one step under a lock.
+- **One `SignalsReceiver` is shared too.** `track` and `untrack` may be called from request threads while the poll thread ends sessions. Calls about the same person are serialised, index change and Add or Remove Subject together, so the transmitter's last word on a person matches whether they are signed in; calls about different people do not wait for each other.
+- **A replacement replay cache or session index must be thread-safe.** It is called from request threads and the poll thread at once, and must make each method atomic, as the memory ones do. An index that also offers `peek(local_id)` lets the receiver serialise per person; one without it is serialised as a whole.
+- **The demo** builds its application once, before it listens, and ends only the sessions of the person a session-revoked event names.
+
 ## Tests
 
 ```bash
 docker build --target test .
 ```
 
-The suite runs in a container.
+The suite runs in a container. `tests/test_concurrency.py` is the concurrency suite: barrier-started threads over many rounds for the replay cache, the session index, Shared Signals ordering, and the demo with several browsers.
 
 The suite includes a stub identity provider. Those tests do not start iya-sts.
 

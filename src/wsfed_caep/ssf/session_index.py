@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timezone
 
 DEFAULT_SUBJECT_ATTRIBUTE = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier"
@@ -16,11 +17,23 @@ MAIL_ATTRIBUTES = (
 
 
 class MemorySessionIndex:
+    """One process's memory, bounded: expired sessions go first, then the oldest.
+
+    Thread-safe: the receiver's poll thread looks sessions up while request
+    threads add and remove them, and a lookup also drops expired entries, so
+    every method holds one lock. A replacement index must be thread-safe too.
+    """
+
     def __init__(self, max_entries: int = 100_000):
         self._sessions: dict[str, dict] = {}
         self._max = max_entries
+        self._lock = threading.RLock()
 
     def add(self, session: dict) -> None:
+        with self._lock:
+            self._add(session)
+
+    def _add(self, session: dict) -> None:
         if len(self._sessions) >= self._max and session["local_id"] not in self._sessions:
             now = datetime.now(timezone.utc).timestamp()
             for key, value in list(self._sessions.items()):
@@ -35,27 +48,36 @@ class MemorySessionIndex:
         self._sessions[session["local_id"]] = stored
 
     def remove(self, local_id: str) -> None:
-        self._sessions.pop(local_id, None)
+        with self._lock:
+            self._sessions.pop(local_id, None)
 
     def take(self, local_id: str):
         """Removes the session and returns it, or None when it was not tracked."""
-        return self._sessions.pop(local_id, None)
+        with self._lock:
+            return self._sessions.pop(local_id, None)
+
+    def peek(self, local_id: str):
+        """A copy of the tracked session, or None. Expiry is not checked."""
+        with self._lock:
+            session = self._sessions.get(local_id)
+            return None if session is None else dict(session)
 
     def contains(self, local_id: str) -> bool:
         """Tracked, and not past its expiry. An expired session is dropped."""
         return bool(self._find(lambda session: session.get("local_id") == local_id))
 
     def _find(self, match) -> list[str]:
-        now = datetime.now(timezone.utc).timestamp()
-        out = []
-        for key, value in list(self._sessions.items()):
-            expires = value.get("expires_at")
-            if expires is not None and expires.timestamp() <= now:
-                del self._sessions[key]
-                continue
-            if match(value):
-                out.append(key)
-        return out
+        with self._lock:
+            now = datetime.now(timezone.utc).timestamp()
+            out = []
+            for key, value in list(self._sessions.items()):
+                expires = value.get("expires_at")
+                if expires is not None and expires.timestamp() <= now:
+                    del self._sessions[key]
+                    continue
+                if match(value):
+                    out.append(key)
+            return out
 
     def by_person(self, person: str) -> list[str]:
         return self._find(lambda session: session.get("person") == person)
