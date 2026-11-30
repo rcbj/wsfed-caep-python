@@ -10,7 +10,6 @@ present, not when this module is imported.
 
 from __future__ import annotations
 
-import base64
 import json
 
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -413,23 +412,27 @@ def status_map(pep) -> dict | None:
         return {"error": "status could not be read"}
 
 
-def _b64url(number: int) -> str:
-    length = max(1, (number.bit_length() + 7) // 8)
-    return base64.urlsafe_b64encode(number.to_bytes(length, "big")).rstrip(b"=").decode("ascii")
-
-
 def rsa_thumbprint(key) -> str | None:
-    """The RFC 7638 thumbprint of an RSA key's public half, or None."""
+    """The RFC 7638 thumbprint of an RSA key, or None.
+
+    ``iya_pep`` does not export a thumbprint helper. ``signing.pem_thumbprint``
+    is what ``Pep.key_thumbprint`` uses. ``iya_pep.jwk_thumbprint`` is not
+    there: that AttributeError was caught here, the result was None, and a
+    PEP key equal to the relying party's key was accepted.
+    """
     if not isinstance(key, rsa.RSAPrivateKey):
         return None
     try:
-        numbers = key.public_key().public_numbers()
-        jwk = {"kty": "RSA", "n": _b64url(numbers.n), "e": _b64url(numbers.e)}
-        function = iya().jwk_thumbprint
-        try:
-            thumbprint = function(jwk)
-        except TypeError:
-            thumbprint = function(json.dumps(jwk, separators=(",", ":")))
+        from cryptography.hazmat.primitives import serialization
+
+        from iya_pep.signing import pem_thumbprint as package_thumbprint
+
+        pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode("ascii")
+        thumbprint = package_thumbprint(pem)
     except Exception:
         return None
     if not thumbprint:
@@ -442,8 +445,9 @@ def pem_thumbprint(pem: str | None) -> str | None:
     if not pem:
         return None
     try:
-        function = iya().pem_thumbprint
-        thumbprint = function(pem)
+        from iya_pep.signing import pem_thumbprint as package_thumbprint
+
+        thumbprint = package_thumbprint(pem)
     except Exception:
         return None
     if not thumbprint:
