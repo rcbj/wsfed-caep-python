@@ -2,30 +2,26 @@
 # SPDX-License-Identifier: MIT
 # `docker build --target test` runs the suite in this image.
 # The demo image below does not run it.
-# iya-pep is not on PyPI. Both stages clone branch develop and install it
-# before this library. One attempt; a failed clone stops the build.
+# iya-pep is the optional pep extra, installed in both stages from the one
+# commit requirements-pep.txt pins (never a branch). git is how pip fetches
+# it. One attempt; a failed fetch stops the build, because the PEP tests need
+# the package and a suite that skips them is not a pass.
 FROM python:3.11-slim AS test
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE VERSION ./
+COPY pyproject.toml README.md LICENSE VERSION requirements-pep.txt ./
 COPY src src
 COPY tests tests
 COPY scripts scripts
 COPY demo demo
-RUN git clone --depth 1 --branch develop https://github.com/rcbj/iya-pep-python.git /tmp/iya-pep \
- && pip install --no-cache-dir /tmp/iya-pep \
- && rm -rf /tmp/iya-pep
-RUN pip install --no-cache-dir ".[dev]" && pytest
+RUN pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest
 
 FROM python:3.11-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates openssl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE requirements-pep.txt ./
 COPY src ./src
-RUN git clone --depth 1 --branch develop https://github.com/rcbj/iya-pep-python.git /tmp/iya-pep \
- && pip install --no-cache-dir /tmp/iya-pep \
- && rm -rf /tmp/iya-pep \
- && pip install --no-cache-dir .
+RUN pip install --no-cache-dir -r requirements-pep.txt ".[pep]"
 # The demo, and with it idpCa's file: demo/generated/idp-ca.pem, the iya-sts
 # listener CA trust chain scripts/configure_iya_sts.py saved. The image trusts
 # that iya-sts with no bind mount and no fetch. Rebuild after running the

@@ -148,3 +148,23 @@ def test_pep_status_needs_a_sign_in(base):
     signed_in = conn.getresponse()
     assert signed_in.status == 200
     assert __import__("json").loads(signed_in.read()) == {"configured": False}
+
+
+def test_a_bad_ssf_add_subjects_leaves_the_receiver_off_and_says_why():
+    # As Rust's demo: the demo still serves, the receiver is off, and the
+    # page shows the message. Nothing is dialled.
+    from demo.app import attach_receiver
+
+    rp = RelyingParty.create({
+        "realm": "https://rp.test/",
+        "replyUrl": "https://rp.test/wsfed",
+        "privateKey": RP_KEY,
+        "certificate": RP_CERT,
+        "idpMetadata": idp_metadata(),
+    })
+    app = App(rp)
+    attach_receiver(app, rp, {"ssf": {"transmitter": "https://127.0.0.1:9/", "addSubjects": "yes"}})
+    assert app.receiver is None
+    assert app.receiver_state == "not running: ssf.addSubjects must be true or false"
+    status, _headers, payload = app("GET", "/healthz", {}, b"")
+    assert status == 200

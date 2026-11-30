@@ -367,6 +367,55 @@ def load_party(config_path: Path, port: int, public_url: str, public_url_given: 
     return RelyingParty.from_file(str(config_path), overrides), raw
 
 
+def attach_receiver(app: "App", rp: RelyingParty, raw: dict) -> None:
+    """Start the Shared Signals receiver the configuration asks for, or say
+    on ``app.receiver_state`` why it is not running. A bad ssf block never
+    stops the demo: the receiver stays off and the page shows the message,
+    as Rust's demo does.
+    """
+    ssf = raw.get("ssf") if isinstance(raw.get("ssf"), dict) else None
+    if raw.get("signals") is False:
+        app.receiver_state = "not configured (signals are off)"
+    elif not (ssf and ssf.get("transmitter")):
+        app.receiver_state = "not configured (no ssf block in the configuration file)"
+    elif rp.config.ssf_tls_client() is None:
+        app.receiver_state = "not running: no TLS client identity (ssf.clientCertificate and ssf.clientKey, or the relying party's key pair)"
+    elif ssf.get("addSubjects") is not None and not isinstance(ssf.get("addSubjects"), bool):
+        app.receiver_state = "not running: ssf.addSubjects must be true or false"
+        print("ssf: not started: ssf.addSubjects must be true or false", flush=True)
+    else:
+        def end(ids, _event):
+            for local_id in ids:
+                app.sessions.pop(local_id, None)
+
+        cert, key = rp.config.ssf_tls_client()
+        tls = {}
+        if getattr(rp.config, "idp_ca", None):
+            tls["ca"] = rp.config.idp_ca
+        tls["cert"] = cert
+        tls["key"] = key
+        # ssf.addSubjects (default true): Add Subject at sign-in, Remove
+        # Subject when a person's last session here ends.
+        add_subjects = ssf.get("addSubjects") if ssf.get("addSubjects") is not None else True
+        receiver = SignalsReceiver(
+            ssf["transmitter"],
+            end,
+            tls=tls,
+            poll_interval_ms=int(ssf.get("pollIntervalMs") or 5000),
+            add_subjects=add_subjects,
+            pep=rp.pep,
+        )
+        receiver.on("*", app._remember)
+        try:
+            receiver.start()
+            app.receiver = receiver
+            stream_id = (receiver.stream or {}).get("stream_id")
+            app.receiver_state = f"polling stream {stream_id} at {ssf['transmitter']}"
+        except Exception as err:
+            app.receiver_state = f"not running: {err}"
+            print(f"ssf: not started: {err}", flush=True)
+
+
 def serve(port: int, get_app) -> None:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -424,46 +473,7 @@ def main(argv: list[str] | None = None) -> None:
             return holder["app"]
         rp, raw = load_party(config_path, port, public, given)
         app = App(rp, None)
-        ssf = raw.get("ssf") if isinstance(raw.get("ssf"), dict) else None
-        if raw.get("signals") is False:
-            app.receiver_state = "not configured (signals are off)"
-        elif not (ssf and ssf.get("transmitter")):
-            app.receiver_state = "not configured (no ssf block in the configuration file)"
-        elif rp.config.ssf_tls_client() is None:
-            app.receiver_state = "not running: no TLS client identity (ssf.clientCertificate and ssf.clientKey, or the relying party's key pair)"
-        elif "addSubjects" in ssf and not isinstance(ssf.get("addSubjects"), bool):
-            from wsfed_caep.errors import WsFedError
-
-            raise WsFedError("config", "ssf.addSubjects must be true or false")
-        else:
-            def end(ids, _event):
-                for local_id in ids:
-                    app.sessions.pop(local_id, None)
-
-            cert, key = rp.config.ssf_tls_client()
-            tls = {}
-            if getattr(rp.config, "idp_ca", None):
-                tls["ca"] = rp.config.idp_ca
-            tls["cert"] = cert
-            tls["key"] = key
-            add_subjects = ssf.get("addSubjects") if "addSubjects" in ssf else True
-            receiver = SignalsReceiver(
-                ssf["transmitter"],
-                end,
-                tls=tls,
-                poll_interval_ms=int(ssf.get("pollIntervalMs") or 5000),
-                add_subjects=add_subjects,
-                pep=rp.pep,
-            )
-            receiver.on("*", app._remember)
-            try:
-                receiver.start()
-                app.receiver = receiver
-                stream_id = (receiver.stream or {}).get("stream_id")
-                app.receiver_state = f"polling stream {stream_id} at {ssf['transmitter']}"
-            except Exception as err:
-                app.receiver_state = f"not running: {err}"
-                print(f"ssf: not started: {err}", flush=True)
+        attach_receiver(app, rp, raw)
         holder["app"] = app
         return app
 

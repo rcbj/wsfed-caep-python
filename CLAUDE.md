@@ -15,7 +15,7 @@ The party accepts SAML 2.0 assertions with bearer confirmation `urn:oasis:names:
 
 ## Embedded PEP
 
-A `pep` section builds an `iya_pep` PEP after metadata is read. `pdpUrl` defaults to the identity provider's entityID. `application` defaults to `realm`. `mode` defaults to `local`. `http_status()` is 200 only for a Permit. The package is not a dependency of `pyproject.toml` and is not vendored. The Dockerfile clones `https://github.com/rcbj/iya-pep-python` branch `develop` and installs it before this library and before `pytest`. [docs/remote-pep.md](docs/remote-pep.md) is the guide. `party.decide_session(receiver, session_id, login, access)` denies an ended or untracked session without asking.
+A `pep` section builds an `iya_pep` PEP after metadata is read. `pdpUrl` defaults to the identity provider's entityID. `application` defaults to `realm`. `mode` defaults to `local`. `http_status()` is 200 only for a Permit. The package is the optional `pep` extra, named without a URL in `pyproject.toml` (PyPI refuses a git URL) and pinned to one commit in `requirements-pep.txt`, never a branch; bump the pin there. It is not vendored. A `pep` section without it is refused at load. The Dockerfile installs the extra from the pin before `pytest` and in the demo image. [docs/remote-pep.md](docs/remote-pep.md) is the guide. `party.decide_session(receiver, session_id, login, access)` denies an ended or untracked session without asking.
 
 ## signals
 
@@ -29,7 +29,7 @@ Omitted or `true` means on. The resolved configuration omits `signals` in that c
 docker build --target test .
 ```
 
-The `test` stage installs `iya-pep` from GitHub `develop`, then runs `pip install --no-cache-dir ".[dev]" && pytest` in `python:3.11-slim`. GitHub Actions uses `docker build --target test`. Do not run pytest on the host. The demo image does not run the suite. It installs the same package, and `openssl`, because the install script's `--pep` key is made there.
+The `test` stage runs `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest` in `python:3.11-slim`. GitHub Actions uses `docker build --target test`. Do not run pytest on the host. The demo image does not run the suite. It installs the same package, and `openssl`, because the install script's `--pep` key is made there.
 
 Pytest covers the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the setup script's plan, the embedded PEP against a stub PDP, the AuthZEN table in `local` mode, and the demo handler. Those tests do not start iya-sts. The PEP tests need `iya_pep`, which the image installs.
 

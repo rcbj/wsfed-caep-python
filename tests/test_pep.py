@@ -159,6 +159,26 @@ def test_pep_must_be_an_object():
         RelyingParty.create(config)
 
 
+def test_a_pep_section_without_the_package_is_refused_at_load(monkeypatch):
+    # The package is the optional pep extra: a pep section without it is
+    # refused when the configuration is read, with how to install it, as Rust
+    # refuses one in a build without its pep feature.
+    import sys
+
+    from wsfed_caep.config import resolve_config
+
+    monkeypatch.setitem(sys.modules, "iya_pep", None)
+    config = _base()
+    config["pep"] = {"name": "pep-test", "assertionKey": "/k.pem"}
+    with pytest.raises(WsFedError) as caught:
+        resolve_config(config)
+    assert caught.value.code == "config"
+    assert "iya-pep package is not installed" in str(caught.value)
+    assert "wsfed-caep[pep]" in str(caught.value)
+    del config["pep"]
+    assert resolve_config(config).realm == REALM
+
+
 def test_the_pep_key_must_differ_from_the_relying_party_key(tmp_path):
     key = tmp_path / "same.pem"
     key.write_text(RP_KEY, encoding="utf-8")
