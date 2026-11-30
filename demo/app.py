@@ -184,7 +184,7 @@ class App:
                 return self._enforce(sid, action, "order", order_id)
 
         if path == "/pep-status" and method == "GET":
-            return self._pep_status()
+            return self._pep_status(sid)
 
         if path == "/" and method == "GET":
             who = self.sessions.get(sid) if sid else None
@@ -277,7 +277,10 @@ class App:
             body = f"<h1>No decision</h1><p class=\"problem\">The PEP could not decide: {reason}</p>"
         return status, [("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store")], self._shell(body, who).encode()
 
-    def _pep_status(self):
+    def _pep_status(self, sid: str | None):
+        """For a signed-in browser only, as in Rust's demo. Nothing in it is secret."""
+        if (self.sessions.get(sid) if sid else None) is None:
+            return 401, [("content-type", "text/plain; charset=utf-8")], b"sign in first"
         from wsfed_caep.pep import status_map
 
         status = status_map(self.rp.pep)

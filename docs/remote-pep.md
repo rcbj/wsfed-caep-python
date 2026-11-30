@@ -212,7 +212,7 @@ The receiver keeps the PEP's view of the stream current: `requested` (or `exclud
 
 ## Operate it
 
-- **Health.** The PEP's status reports whether it is registered and running, whether it holds a policy (and which sync token), its decision counters and its current problems. It holds no secret, so it's safe on a health page. The demo's `GET /live-status` includes that map under `pep`, and `GET /pep-status` returns it alone (`configured` false when there is no section).
+- **Health.** The PEP's status reports whether it is registered and running, whether it holds a policy (and which sync token), its decision counters and its current problems. It holds no secret, so it's safe on a health page. The demo's `GET /live-status` includes that map under `pep`, and `GET /pep-status` returns it alone to a signed-in browser (`configured` false when there is no section; 401 without a sign-in).
 - **In the console.** The PEP appears under **Protocols → XACML → Remote PEPs** with its kind (`embedded`), application, mode, protocol version and whether its stream carries policy-change events. The application's page lists the PEPs bound to it.
 - **Rotating the key.** Generate a new key, certify it with `issue-pep-credential` (add `revokePrevious: true` to retire the old one), and replace the file. The tokens bound to the old key are dropped once the PEP reads the new file.
 - **Audit.** In `local` mode each decision becomes an audit row in iya-sts (`authzen.remote.decision`). In `central` mode iya-sts records its own.
@@ -241,7 +241,7 @@ The relying party's WS-Federation key pair (`privateKey`, `certificate`) and its
 
 `iya_pep` logs and returns no token, key or proof.
 
-**Separate from the application's keys.** `RelyingParty.create` refuses a `pep.assertionKey` that is `privateKey`, and `SignalsReceiver` refuses one that is the receiver's TLS client key (the realm-issued `ssf.clientKey`, or `privateKey` when that is absent). Both compare JWK thumbprints. A null or empty thumbprint is not treated as a match. The PEP's tokens are bound to its key, so a shared key would let whoever holds the application's key obtain the PEP's tokens and act as the PEP.
+**Separate from the application's keys.** `RelyingParty.create` refuses a `pep.assertionKey` that is `privateKey`, and `SignalsReceiver` refuses one that is the receiver's TLS client key (the realm-issued `ssf.clientKey`, or `privateKey` when that is absent). Both compare JWK thumbprints. The check fails closed: when the PEP's thumbprint or `privateKey`'s cannot be computed, or the thumbprint helper fails, the configuration is refused (`config`) rather than the comparison skipped. A TLS client key the PEP could not read at all (neither EC P-256 nor RSA of 2048 bits or more) cannot be the PEP's key, and is not refused. The PEP's tokens are bound to its key, so a shared key would let whoever holds the application's key obtain the PEP's tokens and act as the PEP.
 
 **Rotation.** The install script's `--pep` keeps an existing account and key and only binds them again. To replace the key, delete `generated/pep-key.pem` and run `--pep <mode>` again, then revoke the old certificate on **Protocols → XACML → Remote PEPs**.
 
@@ -276,7 +276,7 @@ The PEP's credential is the same in both modes: the certified key and the `remot
 
 The demo protects `/orders/{id}` and `/attribute-protected` when `demo/wsfed.json` has a `pep` section. No sign-in is 401, with the heading Sign in, and the PEP is not asked. Otherwise the response status is `decision.http_status()`: 200 on a Permit, and 403 on a Deny and on Unavailable. A GET of an order is `read` and any other method is `write`. `GET /attribute-protected` is always `read` on `attribute-protected` with resource id `attr1`, whatever the method. A Permit on an order uses the heading Order; a Permit on `/attribute-protected` uses Allowed. A Deny uses Not allowed. Unavailable uses No decision and the words "could not decide". The demo application's policy permits `/attribute-protected` when the person's directory attribute `attr1` is `abc123`, which the PEP asks iya-sts's PIP for (it is not in the assertion). With a receiver running, both pages use `decide_session`, so a session an event ended is a Deny.
 
-The signed-in home page shows the username (the `name` claim, else the UPN, else the name identifier) and links Home, Order 42 and Attribute-protected. The account menu offers Sign in with another account (`GET /login?prompt=login`, which sets `wfresh=0`) and Sign out. `GET /live-status` carries the PEP status under `pep` (`mode` as `local` or `central`) and the display name as `subject`. `GET /pep-status` is that status as JSON and holds no secret.
+The signed-in home page shows the username (the `name` claim, else the UPN, else the name identifier) and links Home, Order 42 and Attribute-protected. The account menu offers Sign in with another account (`GET /login?prompt=login`, which sets `wfresh=0`) and Sign out. `GET /live-status` carries the PEP status under `pep` (`mode` as `local` or `central`) and the display name as `subject`. `GET /pep-status` is that status as JSON, holds no secret, and answers 401 without a sign-in.
 
 The install script sets the demo up with its PEP in one command, after registering the relying party:
 

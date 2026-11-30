@@ -10,6 +10,7 @@ present, not when this module is imported.
 
 from __future__ import annotations
 
+import base64
 import json
 
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -184,11 +185,17 @@ def build(config, issuer: str | None):
         raise
     except Exception as err:
         raise WsFedError("config", _detail(err), err) from err
+    # Fails closed: a thumbprint that cannot be computed refuses the
+    # configuration rather than skipping the comparison.
+    theirs = key_thumbprint(pep)
+    if not theirs:
+        raise WsFedError(
+            "config",
+            "the PEP key's thumbprint could not be computed, so it cannot be compared with the relying party's keys",
+        )
     private = getattr(config, "private_key", None)
     if private is not None:
-        thumbprint = rsa_thumbprint(private)
-        theirs = key_thumbprint(pep)
-        if thumbprint and theirs and thumbprint == theirs:
+        if rsa_thumbprint(private) == theirs:
             raise WsFedError(
                 "config",
                 "pep.assertionKey is the relying party's privateKey (its signing and decryption key); the PEP needs a key of its own",
@@ -412,44 +419,68 @@ def status_map(pep) -> dict | None:
         return {"error": "status could not be read"}
 
 
-def rsa_thumbprint(key) -> str | None:
-    """The RFC 7638 thumbprint of an RSA key, or None.
+def _package_thumbprint(name: str):
+    """iya_pep's ``jwk_thumbprint`` or ``pem_thumbprint``: exported by the
+    package, else from ``iya_pep.signing``, where an older package keeps them."""
+    package = iya()
+    helper = getattr(package, name, None)
+    if helper is None:
+        from iya_pep import signing
 
-    ``iya_pep`` does not export a thumbprint helper. ``signing.pem_thumbprint``
-    is what ``Pep.key_thumbprint`` uses. ``iya_pep.jwk_thumbprint`` is not
-    there: that AttributeError was caught here, the result was None, and a
-    PEP key equal to the relying party's key was accepted.
+        helper = getattr(signing, name)
+    return helper
+
+
+def rsa_thumbprint(key) -> str:
+    """The RFC 7638 thumbprint of the relying party's RSA key, as Rust's ``rsa_thumbprint``.
+
+    Raises ``WsFedError("config")`` when it cannot be computed: an exception
+    here used to be None, and ``build`` then accepted a PEP key it had not
+    compared.
     """
+    problem = "the thumbprint of the relying party's privateKey could not be computed, so it cannot be compared with pep.assertionKey"
     if not isinstance(key, rsa.RSAPrivateKey):
-        return None
+        raise WsFedError("config", problem)
     try:
-        from cryptography.hazmat.primitives import serialization
-
-        from iya_pep.signing import pem_thumbprint as package_thumbprint
-
-        pem = key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        ).decode("ascii")
-        thumbprint = package_thumbprint(pem)
-    except Exception:
-        return None
-    if not thumbprint:
-        return None
-    return str(thumbprint)
+        numbers = key.public_key().public_numbers()
+        jwk = {
+            "kty": "RSA",
+            "n": _b64url(numbers.n.to_bytes((numbers.n.bit_length() + 7) // 8, "big")),
+            "e": _b64url(numbers.e.to_bytes((numbers.e.bit_length() + 7) // 8, "big")),
+        }
+        thumbprint = _package_thumbprint("jwk_thumbprint")(jwk)
+    except WsFedError:
+        raise
+    except Exception as err:
+        raise WsFedError("config", problem, err) from err
+    if not isinstance(thumbprint, str) or not thumbprint:
+        raise WsFedError("config", problem)
+    return thumbprint
 
 
 def pem_thumbprint(pem: str | None) -> str | None:
-    """The RFC 7638 thumbprint of a PEM private key, or None."""
+    """The RFC 7638 thumbprint of a PEM private key, or None for a key the PEP
+    could not use anyway (as Rust's ``pem_thumbprint``).
+
+    A helper that fails raises ``WsFedError("config")`` rather than None, so
+    a comparison is never skipped because of an error.
+    """
     if not pem:
         return None
     try:
-        from iya_pep.signing import pem_thumbprint as package_thumbprint
-
-        thumbprint = package_thumbprint(pem)
-    except Exception:
-        return None
+        thumbprint = _package_thumbprint("pem_thumbprint")(pem)
+    except WsFedError:
+        raise
+    except Exception as err:
+        raise WsFedError(
+            "config",
+            "the thumbprint of a configured key could not be computed, so it cannot be compared with pep.assertionKey",
+            err,
+        ) from err
     if not thumbprint:
         return None
     return str(thumbprint)
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")

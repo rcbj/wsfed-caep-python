@@ -175,6 +175,78 @@ def test_the_pep_key_must_differ_from_the_relying_party_key(tmp_path):
         RelyingParty.create(config)
 
 
+def _pep_section(tmp_path) -> dict:
+    key = tmp_path / "pep.pem"
+    key.write_text(IDP_KEY, encoding="utf-8")
+    return {
+        "name": "pep-demo",
+        "mode": "central",
+        "assertionKey": str(key),
+        "pdpUrl": "http://127.0.0.1:9",
+        "timeoutMs": 500,
+        "pollIntervalMs": 60000,
+        "fallbackPollMs": 60000,
+        "heartbeatIntervalMs": 60000,
+    }
+
+
+def _break_thumbprints(monkeypatch, broken):
+    """Every package thumbprint helper the library could call answers ``broken``."""
+    import iya_pep
+    import iya_pep.signing
+
+    for module in (iya_pep, iya_pep.signing):
+        for name in ("jwk_thumbprint", "pem_thumbprint"):
+            monkeypatch.setattr(module, name, broken, raising=False)
+
+
+@pytest.mark.parametrize("failure", ["raises", "none"])
+def test_a_private_key_whose_thumbprint_cannot_be_computed_is_refused(tmp_path, monkeypatch, failure):
+    def broken(_key):
+        if failure == "raises":
+            raise RuntimeError("thumbprint helper failed")
+        return None
+
+    _break_thumbprints(monkeypatch, broken)
+    config = _base()
+    config["pep"] = _pep_section(tmp_path)
+    with pytest.raises(WsFedError, match="could not be computed") as caught:
+        RelyingParty.create(config)
+    assert caught.value.code == "config"
+
+
+def test_a_pep_key_without_a_thumbprint_is_refused(tmp_path, monkeypatch):
+    import iya_pep
+
+    monkeypatch.setattr(iya_pep.Pep, "key_thumbprint", lambda self: "")
+    config = _base()
+    config["pep"] = _pep_section(tmp_path)
+    with pytest.raises(WsFedError, match="could not be computed") as caught:
+        RelyingParty.create(config)
+    assert caught.value.code == "config"
+
+
+def test_a_tls_client_key_whose_thumbprint_cannot_be_computed_is_refused(tmp_path, monkeypatch):
+    config = _base()
+    config["pep"] = _pep_section(tmp_path)
+    party = RelyingParty.create(config)
+    try:
+        def broken(_key):
+            raise RuntimeError("thumbprint helper failed")
+
+        _break_thumbprints(monkeypatch, broken)
+        with pytest.raises(WsFedError, match="could not be computed") as caught:
+            SignalsReceiver(
+                "http://127.0.0.1:9",
+                lambda ids, event: None,
+                tls={"key": RP_KEY, "cert": RP_CERT},
+                pep=party.pep,
+            )
+        assert caught.value.code == "config"
+    finally:
+        party.pep.stop()
+
+
 def test_a_section_without_a_mode_is_local_and_uses_the_library_defaults(tmp_path):
     key = tmp_path / "pep.pem"
     key.write_text(IDP_KEY, encoding="utf-8")
