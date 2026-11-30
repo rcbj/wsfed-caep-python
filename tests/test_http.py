@@ -112,3 +112,39 @@ def test_sign_in_cleanup_and_logout(base):
     refused = conn.getresponse()
     refused.read()
     assert refused.status == 400
+
+
+def _sign_in(conn) -> str:
+    conn.request("GET", "/login")
+    login = conn.getresponse()
+    login.read()
+    params = dict(parse_qsl(urlsplit(login.getheader("location")).query))
+    pending = _cookies(login)["wsfed_pending"]
+    body = __import__("urllib.parse").parse.urlencode({
+        "wa": "wsignin1.0",
+        "wresult": wresult(token=signed_assertion()["xml"]),
+        "wctx": params["wctx"],
+    }).encode()
+    conn.request("POST", "/wsfed", body=body, headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"wsfed_pending={pending}"})
+    reply = conn.getresponse()
+    reply.read()
+    assert reply.status == 303
+    return _cookies(reply)["sid"]
+
+
+def test_pep_status_needs_a_sign_in(base):
+    host, port = base.split(":")
+    conn = HTTPConnection(host, int(port), timeout=5)
+    conn.request("GET", "/pep-status")
+    anonymous = conn.getresponse()
+    assert anonymous.status == 401
+    assert anonymous.read() == b"sign in first"
+    conn.request("GET", "/pep-status", headers={"cookie": "sid=forged"})
+    forged = conn.getresponse()
+    forged.read()
+    assert forged.status == 401
+    sid = _sign_in(conn)
+    conn.request("GET", "/pep-status", headers={"cookie": f"sid={sid}"})
+    signed_in = conn.getresponse()
+    assert signed_in.status == 200
+    assert __import__("json").loads(signed_in.read()) == {"configured": False}
