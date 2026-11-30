@@ -10,8 +10,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from wsfed_caep.errors import WsFedError
 
@@ -19,6 +20,29 @@ from wsfed_caep.errors import WsFedError
 class ResolvedConfig:
     def __init__(self, **kwargs):
         self.__dict__.update(kwargs)
+
+    def ssf_tls_client(self) -> tuple[str, str] | None:
+        """The PEM chain (leaf first) and private key the receiver authenticates with.
+
+        ``ssf.clientCertificate`` and ``ssf.clientKey`` when set, else this
+        relying party's own pair. None when there is neither.
+        """
+        cert = getattr(self, "ssf_client_certificate", None)
+        key = getattr(self, "ssf_client_key", None)
+        if cert and key:
+            return cert, key
+        certificate = getattr(self, "certificate", None)
+        private_key = getattr(self, "private_key", None)
+        if certificate is None or private_key is None:
+            return None
+        try:
+            cert_pem = certificate.public_bytes(serialization.Encoding.PEM).decode()
+            key_pem = private_key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            ).decode()
+        except Exception as err:
+            raise WsFedError("config", "the relying party's key pair cannot be encoded", err) from err
+        return cert_pem, key_pem
 
 
 def _pem(value: str) -> bool:
@@ -64,6 +88,63 @@ def _flag(value, default: bool, what: str) -> bool:
 
 def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def client_identity_problem(cert: str, key: str) -> str | None:
+    """Why ``cert`` (a PEM chain, leaf first) and ``key`` cannot be a TLS client identity.
+
+    None when they can. The same check the first connection would make, at
+    configuration time.
+    """
+    try:
+        if "-----BEGIN CERTIFICATE-----" not in (cert or ""):
+            return "the certificate holds no CERTIFICATE block"
+        chain = list(x509.load_pem_x509_certificates(cert.encode()))
+        if not chain:
+            return "the certificate holds no CERTIFICATE block"
+        private_key = serialization.load_pem_private_key(key.encode(), password=None)
+        if not _key_matches(private_key, chain[0]):
+            return "the private key does not match the certificate"
+        return None
+    except Exception as err:
+        message = str(err).strip()
+        return message or "the client key cannot be read"
+
+
+def _key_matches(key, certificate) -> bool:
+    try:
+        public = certificate.public_key()
+        if isinstance(key, rsa.RSAPrivateKey):
+            signature = key.sign(b"wsfed-tls-client", padding.PKCS1v15(), hashes.SHA256())
+            public.verify(signature, b"wsfed-tls-client", padding.PKCS1v15(), hashes.SHA256())
+            return True
+        if isinstance(key, ec.EllipticCurvePrivateKey):
+            signature = key.sign(b"wsfed-tls-client", ec.ECDSA(hashes.SHA256()))
+            public.verify(signature, b"wsfed-tls-client", ec.ECDSA(hashes.SHA256()))
+            return True
+        return key.public_key().public_numbers() == public.public_numbers()
+    except (InvalidSignature, Exception):
+        return False
+
+
+def _ssf_text(ssf: dict, name: str) -> str | None:
+    if name not in ssf or ssf.get(name) is None:
+        return None
+    text = ssf.get(name)
+    if not isinstance(text, str) or not text.strip():
+        raise WsFedError("config", f"ssf.{name} must be a PEM or a file path")
+    return text.strip()
+
+
+def _assertion_key_path(key: str, base: str) -> str:
+    """``file:`` dropped. A relative path is taken from the configuration's directory.
+
+    The PEP reads the file. A PEM and an absolute path are left as they are.
+    """
+    path = key[5:] if key.startswith("file:") else key
+    if not path or "-----BEGIN " in path or os.path.isabs(path):
+        return path
+    return str(Path(base) / path)
 
 
 def _idp_metadata(value: str, base_dir: str) -> str:
@@ -139,6 +220,29 @@ def resolve_config(config: dict, base_dir: str | None = None) -> ResolvedConfig:
         out.idp_ca = _material(config["idpCa"], base, "idpCa")
     if config.get("idpEntityId"):
         out.idp_entity_id = config["idpEntityId"]
+    ssf = config.get("ssf")
+    if isinstance(ssf, dict):
+        cert = _ssf_text(ssf, "clientCertificate")
+        key = _ssf_text(ssf, "clientKey")
+        if cert is not None or key is not None:
+            if cert is None or key is None:
+                raise WsFedError("config", "ssf.clientCertificate and ssf.clientKey go together: give both or neither")
+            cert_pem = _material(cert, base, "ssf.clientCertificate")
+            key_pem = _material(key, base, "ssf.clientKey")
+            problem = client_identity_problem(cert_pem, key_pem)
+            if problem is not None:
+                raise WsFedError("config", f"ssf.clientCertificate and ssf.clientKey are not a TLS client identity: {problem}")
+            out.ssf_client_certificate = cert_pem
+            out.ssf_client_key = key_pem
+    if "pep" in config and config.get("pep") is not None:
+        raw = config.get("pep")
+        if not isinstance(raw, dict):
+            raise WsFedError("config", "pep must be an object")
+        section = dict(raw)
+        assertion_key = section.get("assertionKey")
+        if isinstance(assertion_key, str):
+            section["assertionKey"] = _assertion_key_path(assertion_key, base)
+        out.pep = section
     return out
 
 

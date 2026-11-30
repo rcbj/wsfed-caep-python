@@ -37,6 +37,14 @@ class MemorySessionIndex:
     def remove(self, local_id: str) -> None:
         self._sessions.pop(local_id, None)
 
+    def take(self, local_id: str):
+        """Removes the session and returns it, or None when it was not tracked."""
+        return self._sessions.pop(local_id, None)
+
+    def contains(self, local_id: str) -> bool:
+        """Tracked, and not past its expiry. An expired session is dropped."""
+        return bool(self._find(lambda session: session.get("local_id") == local_id))
+
     def _find(self, match) -> list[str]:
         now = datetime.now(timezone.utc).timestamp()
         out = []
