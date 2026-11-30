@@ -22,6 +22,7 @@ import json
 import os
 import secrets
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -32,6 +33,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from configure_iya_sts import endpoints_for  # noqa: E402
 from wsfed_caep import RelyingParty, SignalsReceiver  # noqa: E402
+from wsfed_caep.ssf.session_index import tracked_from  # noqa: E402
 
 _GIF = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
 _HERE = Path(__file__).resolve().parent
@@ -209,13 +211,31 @@ class App:
         # iya-sts main sets the WS-Federation assertion's SessionIndex to the
         # assertion id. The CAEP session-revoked subject names the sign-on
         # session instead, so the index finds nobody and the end callback is
-        # not asked to drop this login. This demo has that one session.
+        # not asked to drop this login. The demo then ends the sessions of
+        # the person the event is about, matched by person or email, and no
+        # one else's: other people signed in here stay signed in.
         if (event_type == "https://schemas.openid.net/secevent/caep/event-type/session-revoked"
                 and not getattr(event, "sessions", None)):
-            for local_id in list(self.sessions):
+            for local_id in self.sessions_of(getattr(event, "subject", None) or {}):
                 self.sessions.pop(local_id, None)
                 if self.receiver:
                     self.receiver.untrack(local_id)
+
+    def sessions_of(self, subject: dict) -> list[str]:
+        """The local sessions whose person or email is the event subject's."""
+        person = subject.get("person")
+        email = str(subject.get("email") or "").lower()
+        if not person and not email:
+            return []
+        attribute = getattr(self.receiver, "_subject_attribute", None) if self.receiver else None
+        out = []
+        for local_id, who in list(self.sessions.items()):
+            tracked = tracked_from(local_id, who, attribute)
+            if person and tracked.get("person") == person:
+                out.append(local_id)
+            elif email and str(tracked.get("email") or "").lower() == email:
+                out.append(local_id)
+        return out
 
     def _live_status(self, sid: str | None):
         who = self.sessions.get(sid) if sid else None
@@ -467,15 +487,28 @@ def main(argv: list[str] | None = None) -> None:
     public, given = _public_url(argv)
     config_path = _config_path(argv)
     holder: dict = {}
+    lock = threading.Lock()
 
     def get_app():
-        if "app" in holder:
-            return holder["app"]
-        rp, raw = load_party(config_path, port, public, given)
-        app = App(rp, None)
-        attach_receiver(app, rp, raw)
-        holder["app"] = app
-        return app
+        # Built once, before the server listens; when the identity provider
+        # was not ready then, the first request builds it, and the lock keeps
+        # two requests from building two applications and two receivers.
+        app = holder.get("app")
+        if app is not None:
+            return app
+        with lock:
+            if "app" in holder:
+                return holder["app"]
+            rp, raw = load_party(config_path, port, public, given)
+            app = App(rp, None)
+            attach_receiver(app, rp, raw)
+            holder["app"] = app
+            return app
+
+    try:
+        get_app()
+    except Exception as err:
+        print(f"not ready yet: {err}", flush=True)
 
     def shutdown() -> None:
         app = holder.get("app")

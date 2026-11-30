@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import threading
@@ -64,6 +65,8 @@ class SignalsReceiver:
         self._errs: dict = {}
         self._handlers: dict[str, list] = {}
         self._poll_lock = threading.Lock()
+        self._subject_locks = _KeyedLocks()
+        self._timer_lock = threading.Lock()
         self._health_lock = threading.Lock()
         self._subjects = {"added": 0, "removed": 0, "refused": 0, "failed": 0, "last_error": ""}
         self._inflight = None
@@ -118,11 +121,14 @@ class SignalsReceiver:
     def track(self, local_id: str, login, expires_at=None) -> None:
         """Tracks a local session and, when add_subjects is on and the receiver is running, asks the transmitter to send events about that person.
 
-        The call is inline and never fails the sign-in.
+        The call is inline and never fails the sign-in. A track and an untrack
+        of the same person are serialised, index change and subject call
+        together, so the transmitter's last word on a person matches the index.
         """
         session = tracked_from(local_id, login, self._subject_attribute, expires_at)
-        self._index.add(session)
-        self._subject_call(True, session)
+        with self._subject_locks.held(_subject_key(session)):
+            self._index.add(session)
+            self._subject_call(True, session)
 
     def untrack(self, local_id: str) -> None:
         """Stops tracking a local session and removes the subject when it was the last one."""
@@ -223,11 +229,14 @@ class SignalsReceiver:
         self._thread.start()
 
     def stop(self) -> None:
-        self._running = False
+        # Under _timer_lock, so a poll finishing now cannot arm a timer after
+        # this cancels the last one.
+        with self._timer_lock:
+            self._running = False
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
         self._report_pep_stream(self._stream_state("down") if self._pep is not None else None)
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=20)
@@ -244,10 +253,11 @@ class SignalsReceiver:
         except Exception as err:
             self._log.warn(f"ssf: poll failed: {err}")
             delay = min(self._poll_interval_ms * 4, 60_000)
-        if self._running:
-            self._timer = threading.Timer(delay / 1000, self._loop)
-            self._timer.daemon = True
-            self._timer.start()
+        with self._timer_lock:
+            if self._running:
+                self._timer = threading.Timer(delay / 1000, self._loop)
+                self._timer.daemon = True
+                self._timer.start()
 
     def poll_once(self) -> bool:
         with self._poll_lock:
@@ -412,6 +422,29 @@ class SignalsReceiver:
         return found
 
     def _forget(self, local_id: str) -> None:
+        while True:
+            # The key comes from the indexed session; the lock is taken before
+            # the session is removed, and the removal checks it is the same
+            # session, so a concurrent re-track under another person retries.
+            key = self._key_of(local_id)
+            if key is None:
+                return
+            with self._subject_locks.held(key):
+                if self._key_of(local_id) != key:
+                    continue
+                self._forget_held(local_id)
+                return
+
+    def _key_of(self, local_id: str):
+        """The lock key of a tracked session, or None when it is not tracked.
+        An index without peek() shares one key for every person."""
+        peek = getattr(self._index, "peek", None)
+        if peek is None:
+            return "*" if self._index.contains(local_id) else None
+        session = peek(local_id)
+        return None if session is None else _subject_key(session)
+
+    def _forget_held(self, local_id: str) -> None:
         session = self._index.take(local_id)
         if session is None:
             return
@@ -511,3 +544,39 @@ class SignalsReceiver:
         if not isinstance(value, list):
             return None
         return [str(item) for item in value if item is not None]
+
+
+def _subject_key(session: dict) -> str:
+    """Which person a session's Add and Remove Subject calls are about."""
+    person = session.get("person")
+    if person:
+        return "person:" + str(person)
+    email = session.get("email")
+    if email:
+        return "email:" + str(email).lower()
+    return "*"
+
+
+class _KeyedLocks:
+    """A lock per key, dropped when nobody holds or waits for it."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[str, list] = {}
+
+    @contextlib.contextmanager
+    def held(self, key: str):
+        with self._guard:
+            entry = self._locks.get(key)
+            if entry is None:
+                entry = [threading.RLock(), 0]
+                self._locks[key] = entry
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._guard:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    self._locks.pop(key, None)
