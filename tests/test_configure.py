@@ -45,7 +45,7 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
     assert plan[0]["path"].endswith("/admin-api/applications/create")
     assert plan[0]["body"] == {
         "identifier": "http://localhost:3000/",
-        "name": "wsfed-caep-python demo",
+        "name": "wsfed-caep demo",
         "protocols": ["wsfed"],
         "fields": {"wsfedRealm": ["http://localhost:3000/"], "wsfedReplyUrl": ["http://localhost:3000/wsfed"]},
     }
