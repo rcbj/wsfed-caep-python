@@ -14,6 +14,7 @@ keeps the path. The default http://localhost:3000 is not an explicit public URL.
 
 from __future__ import annotations
 
+import atexit
 import base64
 import hashlib
 import hmac
@@ -60,6 +61,34 @@ def _cookies(header: str | None) -> dict[str, str]:
     return out
 
 
+def _attribute_named(login, names: tuple[str, ...]) -> str:
+    """The first non-empty value of an attribute named (last segment or FriendlyName) one of ``names``."""
+    attributes = getattr(login, "attributes", None) or {}
+    friendly = getattr(login, "attribute_friendly_names", None) or {}
+    for wanted in names:
+        for key in sorted(attributes):
+            last = key.rsplit("/", 1)[-1].rsplit(":", 1)[-1].rsplit("#", 1)[-1]
+            label = friendly.get(key) or ""
+            if last.lower() == wanted.lower() or str(label).lower() == wanted.lower():
+                for value in attributes[key]:
+                    if value:
+                        return value
+    return ""
+
+
+def _username_of(login) -> str:
+    """A username claim, else upn, else the name claim, else preferred_username."""
+    return _attribute_named(login, ("username", "upn", "name", "preferred_username"))
+
+
+def _display_name(login) -> str:
+    """The username, and the NameID only when no claim names the person."""
+    named = _username_of(login)
+    if named:
+        return named
+    return getattr(login, "name_id", None) or ""
+
+
 def _esc(value: str) -> str:
     return (
         str(value)
@@ -101,7 +130,8 @@ class App:
             return self._live_status(sid)
 
         if path == "/login" and method == "GET":
-            request = self.rp.login(relay_state="/")
+            query = dict(parse_qsl(url.query, keep_blank_values=True))
+            request = self.rp.login(relay_state="/", force_authn=query.get("prompt") == "login")
             return 302, [("location", request.url), ("set-cookie", self._pending(_sign(self.secret, request.id), 600))], b""
 
         if path == self.reply_path and self.rp.is_sign_out_cleanup({"method": method, "url": target}):
@@ -144,21 +174,28 @@ class App:
             xml = self.rp.metadata().encode()
             return 200, [("content-type", "application/samlmetadata+xml")], xml
 
+        if path == "/attribute-protected":
+            return self._enforce(sid, "read", "attribute-protected", "attr1")
+
+        if path.startswith("/orders/"):
+            order_id = path[len("/orders/"):]
+            if order_id and "/" not in order_id:
+                action = "read" if method == "GET" else "write"
+                return self._enforce(sid, action, "order", order_id)
+
+        if path == "/pep-status" and method == "GET":
+            return self._pep_status()
+
         if path == "/" and method == "GET":
             who = self.sessions.get(sid) if sid else None
             if who is not None:
                 page = (
-                    f"<p>Signed in as <strong>{_esc(who.name_id)}</strong> by {_esc(who.issuer)}.</p>"
+                    f"<p>Signed in as <strong>{_esc(_display_name(who))}</strong> by {_esc(who.issuer)}.</p>"
                     '<form method="post" action="/logout"><button>Sign out</button></form>'
                 )
             else:
                 page = '<p><a href="/login">Sign in with WS-Federation</a></p>'
-            html = (
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>WS-Federation</title>"
-                "<link rel=\"stylesheet\" href=\"/styles.css\"></head><body><main>"
-                f"{page}</main></body></html>"
-            ).encode()
-            return 200, [("content-type", "text/html; charset=utf-8")], html
+            return 200, [("content-type", "text/html; charset=utf-8")], self._shell(page, who).encode()
 
         if path == "/styles.css" and method == "GET":
             css = (_HERE / "public" / "styles.css").read_bytes() if (_HERE / "public" / "styles.css").exists() else b"body{font-family:sans-serif}\n"
@@ -182,15 +219,108 @@ class App:
 
     def _live_status(self, sid: str | None):
         who = self.sessions.get(sid) if sid else None
-        subject = getattr(who, "name_id", None) if who is not None else None
+        subject = _display_name(who) if who is not None else None
         body = {
             "signedIn": who is not None,
-            "subject": None if subject is None else str(subject),
+            "subject": None if not subject else str(subject),
             "receiver": self.receiver_state,
             "events": [{"type": item.get("type"), "jti": item.get("jti")} for item in self.events],
         }
+        from wsfed_caep.pep import status_map
+
+        pep = status_map(self.rp.pep)
+        if pep is not None:
+            body["pep"] = pep
         raw = json.dumps(body).encode()
         return 200, [("content-type", "application/json"), ("cache-control", "no-store")], raw
+
+    def stop(self) -> None:
+        """Stops the receiver and the embedded PEP. Safe when either was never started."""
+        if self.receiver is not None:
+            self.receiver.stop()
+        if self.rp.pep is not None:
+            self.rp.pep.stop()
+
+    def _enforce(self, sid: str | None, action: str, resource_type: str, resource_id: str):
+        """401 when nobody is signed in. Otherwise the PEP's status: 200 only for a Permit, 403 otherwise."""
+        who = self.sessions.get(sid) if sid else None
+        if who is None:
+            page = self._shell("<h1>Sign in</h1><p>Sign in to continue.</p>", None)
+            return 401, [("content-type", "text/html; charset=utf-8")], page.encode()
+        from wsfed_caep.pep import access_of, http_status, is_permit, kind_name, obligations, why
+
+        access = access_of(action, resource_type, resource_id)
+        decision = self.rp.decide(who, access) if self.receiver is None else self.rp.decide_session(self.receiver, sid, who, access)
+        status = http_status(decision)
+        if is_permit(decision):
+            if resource_type == "order":
+                note = ""
+                owed = obligations(decision)
+                if owed:
+                    note = f"<p><small>{len(owed)} obligation(s) to discharge.</small></p>"
+                body = f"<h1>Order {_esc(resource_id)}</h1><p>The PEP permitted <code>{_esc(action)}</code>.</p>{note}"
+            else:
+                body = (
+                    "<h1>Allowed</h1><p class=\"notice\">The PEP permitted it: your <code>attr1</code> is <code>abc123</code>.</p>"
+                    "<p><small>The demo application's policy permits <code>read</code> on <code>attribute-protected</code> "
+                    "when your directory attribute <code>attr1</code> is <code>abc123</code>. The PEP asked iya-sts's PIP for it: "
+                    "it is not in your security token.</small></p>"
+                )
+        elif kind_name(decision) == "DENY":
+            reason = _esc(why(decision))
+            if resource_type == "order":
+                body = f"<h1>Not allowed</h1><p class=\"problem\">The PEP denied <code>{_esc(action)}</code> on order {_esc(resource_id)}: {reason}</p>"
+            else:
+                body = f"<h1>Not allowed</h1><p class=\"problem\">The PEP denied it: {reason}</p>"
+        else:
+            reason = _esc(why(decision))
+            body = f"<h1>No decision</h1><p class=\"problem\">The PEP could not decide: {reason}</p>"
+        return status, [("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store")], self._shell(body, who).encode()
+
+    def _pep_status(self):
+        from wsfed_caep.pep import status_map
+
+        status = status_map(self.rp.pep)
+        body = {"configured": False} if status is None else status
+        raw = json.dumps(body).encode()
+        return 200, [("content-type", "application/json"), ("cache-control", "no-store")], raw
+
+    def _shell(self, main: str, who) -> str:
+        menu = _user_menu(who) if who is not None else ""
+        nav = (
+            '<nav class="site-nav" aria-label="Demo pages">'
+            '<a href="/">Home</a>'
+            '<a href="/orders/42">Order 42</a>'
+            '<a href="/attribute-protected">Attribute-protected</a>'
+            "</nav>"
+        )
+        return (
+            '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<title>WS-Federation</title><link rel="stylesheet" href="/styles.css"></head><body>'
+            f'<header class="topbar"><a href="/">wsfed-caep demo</a>{nav}{menu}</header>'
+            f"<main>{main}</main></body></html>"
+        )
+
+
+def _user_menu(login) -> str:
+    """The signed-in account, signing in with another account, and signing out."""
+    name = _esc(_display_name(login))
+    initial = "?"
+    for char in _display_name(login):
+        if char.isalnum():
+            initial = _esc(char.upper())
+            break
+    return (
+        '<details class="acct-menu"><summary aria-label="Account menu">'
+        f'<span class="avatar" aria-hidden="true">{initial}</span>'
+        f'<span class="menu-name" title="{name}">{name}</span>'
+        '<span class="caret" aria-hidden="true">▾</span></summary>'
+        '<div class="menu" role="menu"><p class="menu-head">Signed in</p>'
+        f'<a class="menu-row" role="menuitem" href="/login?prompt=login">Sign in with another account</a>'
+        '<form method="post" action="/logout"><button class="menu-row" type="submit" role="menuitem">'
+        f"Sign out {name}</button></form></div></details>"
+    )
 
 
 def _public_url(argv: list[str]) -> tuple[str, bool]:
@@ -296,23 +426,32 @@ def main(argv: list[str] | None = None) -> None:
             app.receiver_state = "not configured (signals are off)"
         elif not (ssf and ssf.get("transmitter")):
             app.receiver_state = "not configured (no ssf block in the configuration file)"
-        elif not getattr(rp.config, "private_key", None):
-            app.receiver_state = "not running: the relying party has no private key"
-        else:
-            from cryptography.hazmat.primitives import serialization
+        elif rp.config.ssf_tls_client() is None:
+            app.receiver_state = "not running: no TLS client identity (ssf.clientCertificate and ssf.clientKey, or the relying party's key pair)"
+        elif "addSubjects" in ssf and not isinstance(ssf.get("addSubjects"), bool):
+            from wsfed_caep.errors import WsFedError
 
+            raise WsFedError("config", "ssf.addSubjects must be true or false")
+        else:
             def end(ids, _event):
                 for local_id in ids:
                     app.sessions.pop(local_id, None)
 
+            cert, key = rp.config.ssf_tls_client()
             tls = {}
             if getattr(rp.config, "idp_ca", None):
                 tls["ca"] = rp.config.idp_ca
-            tls["cert"] = rp.config.certificate.public_bytes(serialization.Encoding.PEM).decode()
-            tls["key"] = rp.config.private_key.private_bytes(
-                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-            ).decode()
-            receiver = SignalsReceiver(ssf["transmitter"], end, tls=tls, poll_interval_ms=int(ssf.get("pollIntervalMs") or 5000))
+            tls["cert"] = cert
+            tls["key"] = key
+            add_subjects = ssf.get("addSubjects") if "addSubjects" in ssf else True
+            receiver = SignalsReceiver(
+                ssf["transmitter"],
+                end,
+                tls=tls,
+                poll_interval_ms=int(ssf.get("pollIntervalMs") or 5000),
+                add_subjects=add_subjects,
+                pep=rp.pep,
+            )
             receiver.on("*", app._remember)
             try:
                 receiver.start()
@@ -325,6 +464,12 @@ def main(argv: list[str] | None = None) -> None:
         holder["app"] = app
         return app
 
+    def shutdown() -> None:
+        app = holder.get("app")
+        if app is not None:
+            app.stop()
+
+    atexit.register(shutdown)
     serve(port, get_app)
 
 

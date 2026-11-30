@@ -2,3 +2,13 @@
 /* SPDX-License-Identifier: MIT */
 body { font-family: sans-serif; margin: 2rem; }
 a.button, button { padding: 0.4rem 0.8rem; }
+.topbar { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.5rem; }
+.site-nav a { margin-right: 0.8rem; }
+.acct-menu { margin-left: auto; position: relative; }
+.acct-menu > summary { cursor: pointer; list-style: none; }
+.acct-menu > summary::-webkit-details-marker { display: none; }
+.acct-menu .menu { position: absolute; right: 0; z-index: 2; min-width: 16rem; background: #fff; border: 1px solid #ccc; padding: 0.6rem; }
+.menu-name { margin-left: 0.4rem; }
+.menu-row { display: block; background: none; border: 0; text-align: left; width: 100%; }
+.problem { color: #8a1f11; }
+.notice { color: #0b5; }

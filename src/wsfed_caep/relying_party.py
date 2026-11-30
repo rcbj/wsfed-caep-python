@@ -33,18 +33,75 @@ class RelyingParty:
         self.config = config
         self._idp = idp
         self._replay_cache = replay_cache or MemoryReplayCache()
+        self._pep = None
 
     @classmethod
     def create(cls, config: dict, replay_cache=None, base_dir: str | None = None) -> "RelyingParty":
         party = cls(resolve_config(config, base_dir), None, replay_cache)
         party.refresh_metadata()
+        party._start_pep()
         return party
 
     @classmethod
     def from_file(cls, path: str, overrides: dict | None = None, replay_cache=None) -> "RelyingParty":
         party = cls(read_config_file(path, overrides), None, replay_cache)
         party.refresh_metadata()
+        party._start_pep()
         return party
+
+    @property
+    def pep(self):
+        """The embedded PEP, when the configuration has a ``pep`` section."""
+        return self._pep
+
+    def decide(self, login, access):
+        """One access for a validated sign-in.
+
+        With no ``pep`` section the answer is Unavailable: nothing here
+        permits by default. Never throws once the PEP package is installed.
+        """
+        from wsfed_caep import pep as embedded
+
+        try:
+            if self._pep is None:
+                return embedded.unavailable("no pep section is configured")
+            return self._pep.decide(embedded.subject_of(login), access)
+        except Exception as err:
+            return embedded.unavailable(embedded._detail(err))
+
+    def decide_session(self, receiver, local_id: str, login, access):
+        """``decide`` for the sign-in kept under ``local_id`` and tracked with ``receiver``.
+
+        A session the receiver no longer tracks, or one whose
+        SessionNotOnOrAfter is now or past, is denied without asking. A null
+        SessionNotOnOrAfter is not denied for that reason. Never throws once
+        the PEP package is installed.
+        """
+        from wsfed_caep import pep as embedded
+
+        try:
+            if _session_ended(login):
+                return embedded.deny("the identity provider's session has ended")
+            tracked = receiver is not None and bool(getattr(receiver, "is_tracked")(local_id))
+            if receiver is None or not tracked:
+                return embedded.deny("no signed-in session")
+            return self.decide(login, access)
+        except Exception as err:
+            return embedded.unavailable(embedded._detail(err))
+
+    def _start_pep(self) -> None:
+        from wsfed_caep.pep import _detail, build
+
+        issuer = "" if self._idp is None or not getattr(self._idp, "entity_id", None) else self._idp.entity_id
+        self._pep = build(self.config, issuer)
+        if self._pep is None:
+            return
+        try:
+            self._pep.start()
+        except WsFedError:
+            raise
+        except Exception as err:
+            raise WsFedError("config", _detail(err), err) from err
 
     @property
     def idp(self) -> IdpMetadata:
@@ -165,6 +222,15 @@ class RelyingParty:
         endpoint = self.idp.passive_requestor_endpoint
         joiner = "&" if "?" in endpoint else "?"
         return f"{endpoint}{joiner}{urlencode(pairs)}"
+
+
+def _session_ended(login) -> bool:
+    moment = getattr(login, "session_not_on_or_after", None)
+    if moment is None:
+        return False
+    if getattr(moment, "tzinfo", None) is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment <= datetime.now(timezone.utc)
 
 
 def _first_map(pairs) -> dict[str, str]:
