@@ -28,6 +28,14 @@ POLICIES_CHANGED_EVENT = "urn:iya:sts:secevent:event-type:pep-policies-changed"
 _SEGMENT = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$@:-")
 
 
+# How to enable the PEP, named by the refusal below. iya-pep is the optional
+# ``pep`` extra, as Rust's ``pep`` feature is optional.
+INSTALL_HINT = (
+    'install the optional iya-pep package: pip install "wsfed-caep[pep]" '
+    '-r requirements-pep.txt (the exact iya-pep-python commit this library is tested with)'
+)
+
+
 def iya():
     """The shared PEP package. A missing install is a configuration error."""
     try:
@@ -35,7 +43,7 @@ def iya():
     except ImportError as err:
         raise WsFedError(
             "config",
-            "the embedded PEP needs the iya-pep package (https://github.com/rcbj/iya-pep-python)",
+            "pep is configured, and the iya-pep package is not installed: " + INSTALL_HINT,
             err,
         ) from err
     return iya_pep

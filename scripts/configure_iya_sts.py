@@ -367,7 +367,7 @@ def ssf_calls(files: dict, base: str) -> list[dict]:
 def plan_for(files: dict, base: str, test_user: str, with_attribute: bool = False) -> list[dict]:
     calls = [
         {"method": "POST", "path": f"{base}/admin-api/applications/create", "why": f"register the relying party {files['realm']}",
-         "body": {"identifier": files["realm"], "name": "wsfed-caep-nodejs demo", "protocols": ["wsfed"],
+         "body": {"identifier": files["realm"], "name": "wsfed-caep-python demo", "protocols": ["wsfed"],
                   "fields": {"wsfedRealm": [files["realm"]], "wsfedReplyUrl": [files["reply_url"]]}}},
         {"method": "POST", "path": f"{base}/admin-api/applications/add", "why": "(only if it already exists) register the reply URL on it",
          "body": {"application": files["realm"], "attribute": "wsfedReplyUrl", "value": files["reply_url"]}},
@@ -777,12 +777,14 @@ def setup_pep(api, get, files: dict, config_path: str, name: str, mode: str) -> 
     print(f"Wrote a {mode} pep section into {config_path}.")
 
 
-def _generate_keys(config_path: str) -> None:
+def _generate_keys(config_path: str, realm: str = "") -> None:
+    """generate-keys, naming the realm the demo serves (CN=wsfed-caep-python
+    demo RP, OU=<realm>, and the realm as a subjectAltName URI)."""
     try:
         from wsfed_caep.cli import main as cli_main
     except ImportError as err:
         raise SystemExit("generate-keys needs the wsfed-caep package on PYTHONPATH (pip install -e .) or the demo image") from err
-    cli_main(["generate-keys", "--config", config_path])
+    cli_main(["generate-keys", "--config", config_path, *(["--realm", realm] if realm else [])])
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -813,7 +815,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     if not Path(files["key"]).exists() and not Path(files["cert"]).exists():
         print("No key pair yet; generating one.")
-        _generate_keys(args["config"])
+        _generate_keys(args["config"], files["realm"])
     ca = None
     if files["idp_ca"]:
         try:

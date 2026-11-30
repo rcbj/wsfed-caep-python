@@ -238,6 +238,11 @@ def resolve_config(config: dict, base_dir: str | None = None) -> ResolvedConfig:
         raw = config.get("pep")
         if not isinstance(raw, dict):
             raise WsFedError("config", "pep must be an object")
+        # Refused at load when the optional package is missing, as Rust
+        # refuses a pep section in a build without its pep feature.
+        from wsfed_caep.pep import iya
+
+        iya()
         section = dict(raw)
         assertion_key = section.get("assertionKey")
         if isinstance(assertion_key, str):

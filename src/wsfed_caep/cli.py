@@ -14,12 +14,14 @@ from wsfed_caep.relying_party import RelyingParty
 from wsfed_caep.x509util import create_self_signed_key_pair
 
 USAGE = """Usage:
-  wsfed-caep generate-keys --config <wsfed.json> [--cn <name>] [--days <n>] [--bits <n>] [--force]
-  wsfed-caep generate-keys --key <file> --cert <file> [--cn <name>] [--days <n>] [--bits <n>] [--force]
+  wsfed-caep generate-keys --config <wsfed.json> [--realm <url>] [--cn <name>] [--days <n>] [--bits <n>] [--force]
+  wsfed-caep generate-keys --key <file> --cert <file> [--realm <url>] [--cn <name>] [--days <n>] [--bits <n>] [--force]
       A new RSA key and a self-signed certificate, written where the configuration's privateKey and
       certificate point (or to --key and --cert). Refuses to replace existing files without --force.
       The key decrypts encrypted assertions and can authenticate the Shared Signals receiver (mutual
-      TLS); WS-Federation itself signs nothing. The common name defaults to one naming the realm.
+      TLS); WS-Federation itself signs nothing. The subject is CN=wsfed-caep-python demo RP (or
+      --cn), OU=<realm>, and a subjectAltName URI is the realm. The realm is --realm, else the
+      configuration's (the install script passes the realm the demo serves).
 
   wsfed-caep metadata --config <wsfed.json> [--out <file>]
       This relying party's federation metadata, from the configuration (and its certificate, when it
@@ -52,11 +54,15 @@ def _strip_file(value: str) -> str:
     return value[5:] if value.startswith("file:") else value
 
 
-def key_paths(args: dict) -> tuple[str, str, str]:
+DEFAULT_COMMON_NAME = "wsfed-caep-python demo RP"
+
+
+def key_paths(args: dict) -> tuple[str, str, str, str]:
     config_path = args.get("config") if isinstance(args.get("config"), str) else None
     key = args.get("key") if isinstance(args.get("key"), str) else None
     cert = args.get("cert") if isinstance(args.get("cert"), str) else None
     common_name = args.get("cn") if isinstance(args.get("cn"), str) else None
+    realm = args.get("realm") if isinstance(args.get("realm"), str) else ""
     if config_path:
         raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
         base = Path(config_path).resolve().parent
@@ -72,11 +78,11 @@ def key_paths(args: dict) -> tuple[str, str, str]:
             key = str(at(raw.get("privateKey"), "privateKey"))
         if cert is None and raw.get("certificate"):
             cert = str(at(raw.get("certificate"), "certificate"))
-        if not common_name and raw.get("realm"):
-            common_name = f"wsfed-caep-nodejs relying party {raw['realm']}"[:64]
+        if not realm and isinstance(raw.get("realm"), str):
+            realm = raw["realm"]
     if not key or not cert:
         raise SystemExit(f"generate-keys needs --config, or --key and --cert\n\n{USAGE}")
-    return str(Path(key).resolve()), str(Path(cert).resolve()), common_name or "wsfed-caep-nodejs relying party"
+    return str(Path(key).resolve()), str(Path(cert).resolve()), common_name or DEFAULT_COMMON_NAME, realm
 
 
 def main(argv: list[str] | None = None, out=None) -> None:
@@ -89,7 +95,7 @@ def main(argv: list[str] | None = None, out=None) -> None:
         out(USAGE + "\n")
         return
     if command == "generate-keys":
-        key, cert, common_name = key_paths(args)
+        key, cert, common_name, realm = key_paths(args)
         if not args.get("force") and (os.path.exists(key) or os.path.exists(cert)):
             which = key if os.path.exists(key) else cert
             raise SystemExit(
@@ -102,7 +108,7 @@ def main(argv: list[str] | None = None, out=None) -> None:
             raise SystemExit("--days must be a positive whole number")
         if bits is not None and bits not in (2048, 3072, 4096):
             raise SystemExit("--bits must be 2048, 3072 or 4096")
-        pair = create_self_signed_key_pair(common_name, days=days or 1095, bits=bits or 3072)
+        pair = create_self_signed_key_pair(common_name, days=days or 1095, bits=bits or 3072, unit=realm, uri=realm)
         Path(key).parent.mkdir(parents=True, exist_ok=True)
         Path(cert).parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -115,6 +121,8 @@ def main(argv: list[str] | None = None, out=None) -> None:
         out(f"Wrote the private key  {key} (mode 600)\n")
         out(f"Wrote the certificate  {cert}\n")
         out(f"  subject   {pair.certificate.subject.rfc4514_string()}\n")
+        if realm:
+            out(f"  SAN URI   {realm}\n")
         return
     if command == "metadata":
         config_path = args.get("config") if isinstance(args.get("config"), str) else None

@@ -120,12 +120,12 @@ If the application's entry restricts its Shared Signals streams with `ssfAllowed
 ## Dependency
 
 ```sh
-pip install "iya-pep @ git+https://github.com/rcbj/iya-pep-python.git@develop"
+pip install "wsfed-caep[pep]" -r requirements-pep.txt
 ```
 
-`pyproject.toml` does not declare that package. A checkout without it still imports `wsfed_caep`. A `pep` section, and any call that builds a decision, needs `iya_pep` and says so: `the embedded PEP needs the iya-pep package (https://github.com/rcbj/iya-pep-python)`. The engine is not vendored.
+The package is optional, the `pep` extra, as Rust's `pep` feature is. `requirements-pep.txt` pins it to one iya-pep-python commit (`git+https://github.com/rcbj/iya-pep-python.git@<sha>`), never a branch. The extra names the package without the URL because PyPI refuses a package whose metadata names one, and `iya-pep` is not on PyPI. A checkout without it still imports `wsfed_caep` and works. A configuration with a `pep` section is refused at load: `pep is configured, and the iya-pep package is not installed: install the optional iya-pep package: pip install "wsfed-caep[pep]" -r requirements-pep.txt ...`. The engine is not vendored.
 
-The Dockerfile `test` stage and the demo stage clone `https://github.com/rcbj/iya-pep-python.git` branch `develop` and `pip install` it before this library, and the test stage does that before `pytest`. The clone is one attempt. A failure stops the image build. This library stays on `develop` until `iya-pep` is published, because a merge to `main` publishes `wsfed-caep`.
+The Dockerfile `test` stage and the demo stage install the extra from that pin before `pytest` and before the demo. The fetch is one attempt. A failure stops the image build. `tests/test_pep_pin.py` checks that the installed package is the pinned commit, and the PEP tests import it outright, so none of them skips.
 
 JSON members are camelCase (`pdpUrl`, `assertionKey`, `pollIntervalMs`). Methods on this library are snake_case.
 
@@ -270,7 +270,7 @@ The PEP's credential is the same in both modes: the certified key and the `remot
 | Policy changes take minutes to apply (`local`) | The stream is `requested` but the event never arrives, so only the `fallbackPollMs` poll brings the change. Check `ssfAllowedEvents` (step 6) and the receiver's log for a refused stream update. |
 | The configuration is refused for the assertion key | It is `privateKey`, or it is the receiver's TLS client key. The message is `pep.assertionKey is the relying party's privateKey (its signing and decryption key); the PEP needs a key of its own`, or `the receiver's TLS client key is pep.assertionKey; the PEP needs a key of its own`. |
 | `pep must be an object` | The `pep` value is present and is not a JSON object. |
-| `the embedded PEP needs the iya-pep package` | `iya_pep` is not installed. The Dockerfile installs it from GitHub `develop`. |
+| `pep is configured, and the iya-pep package is not installed` | Install the `pep` extra: `pip install "wsfed-caep[pep]" -r requirements-pep.txt`. The Dockerfile does. |
 
 ## The demo
 
@@ -284,7 +284,7 @@ The install script sets the demo up with its PEP in one command, after registeri
 ADMIN_API_CLIENT_SECRET=... python3 scripts/configure_iya_sts.py --idp https://localhost:8443 --pep central
 ```
 
-It does steps 2 to 6 above through the management API (a bare `--pep` is `local`): the service account `pep-wsfed-demo` (`--pep-name` to choose another) in `remote-peps`; a P-256 key made with `openssl` in `demo/generated/pep-key.pem` (0600, never printed, kept out of the image by `.dockerignore`), certified with `issue-pep-credential` and bound to the demo's application; the catalogue row `subject.acr` → `urn:example:acr`; the application's **own** policy, enforced, which permits `read` on an `order` when the sign-in carried an `acr`, and `read` on `attribute-protected` when the person's directory attribute `attr1` is `abc123`, and denies everything else; `pep-policies-changed` in `ssfAllowedEvents` if the application restricts its events. It never touches the realm root. The application's display name stays `wsfed-caep-nodejs demo`. Finally it writes the `pep` section (`name`, `mode`, `assertionKey: file:generated/pep-key.pem`) into `demo/wsfed.json`, keeping everything else. `--dry-run` lists the calls and prints no key.
+It does steps 2 to 6 above through the management API (a bare `--pep` is `local`): the service account `pep-wsfed-demo` (`--pep-name` to choose another) in `remote-peps`; a P-256 key made with `openssl` in `demo/generated/pep-key.pem` (0600, never printed, kept out of the image by `.dockerignore`), certified with `issue-pep-credential` and bound to the demo's application; the catalogue row `subject.acr` → `urn:example:acr`; the application's **own** policy, enforced, which permits `read` on an `order` when the sign-in carried an `acr`, and `read` on `attribute-protected` when the person's directory attribute `attr1` is `abc123`, and denies everything else; `pep-policies-changed` in `ssfAllowedEvents` if the application restricts its events. It never touches the realm root. The application's display name is `wsfed-caep-python demo`. Finally it writes the `pep` section (`name`, `mode`, `assertionKey: file:generated/pep-key.pem`) into `demo/wsfed.json`, keeping everything else. `--dry-run` lists the calls and prints no key.
 
 With `--pep` and a test user (the default, `wsfed-demo-user`), the script also gives that user `attr1=abc123`. Defining the realm's custom attribute `attr1` uses a second token carrying `admin:security`. A run without `--pep` does not call that path. If the definition is refused and the value cannot be set, the script says what to add on the console and carries on.
 
