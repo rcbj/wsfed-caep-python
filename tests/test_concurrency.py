@@ -345,6 +345,10 @@ def test_concurrency_several_people_use_the_demo_at_once_and_see_only_their_own_
     assert errors == []
     for index, page in enumerate(pages):
         assert f"Signed in as <strong>{names[index]}</strong>" in page
+        assert 'role="tablist"' in page
+        assert ">Identity</a>" in page
+        assert "CAEP &amp; RISC events" in page
+        assert ">Policy enforcement</a>" in page
         for other in names:
             if other != names[index]:
                 assert f"<strong>{other}</strong>" not in page

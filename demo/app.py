@@ -5,8 +5,9 @@
 
 GET /healthz is 200 ok before the identity provider is reachable. GET /login redirects with
 wa=wsignin1.0. POST at the reply URL accepts the sign-in. GET there with wsignoutcleanup1.0
-is a GIF. POST /logout signs out here and at the identity provider. GET /live-status is JSON:
-whether this process is signed in, and the Shared Signals events it has accepted.
+is a GIF. POST /logout signs out here and at the identity provider. POST /signals/verify asks
+the receiver for a verification event. GET /live-status is JSON: whether this process is signed
+in, and the Shared Signals events it has accepted. The signed-in home has three tabs.
 
 A loopback realm and reply URL follow PORT. PUBLIC_URL or --public-url replaces the origin and
 keeps the path. The default http://localhost:3000 is not an explicit public URL.
@@ -101,6 +102,111 @@ def _esc(value: str) -> str:
     )
 
 
+def _fact_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and value.is_integer():
+            return str(int(value))
+        return str(value)
+    return json.dumps(value, default=str, separators=(",", ":"))
+
+
+def _tabs(active: str, count: int) -> str:
+    def tab(name: str, label: str) -> str:
+        current = ' aria-current="page"' if name == active else ""
+        selected = "true" if name == active else "false"
+        return f'<a class="page-tab" role="tab" href="/?tab={name}" aria-selected="{selected}"{current}>{label}</a>'
+
+    shown = f'<span class="count" id="signal-count">{count or ""}</span>'
+    return (
+        '<nav class="page-tabs" role="tablist" aria-label="Sections">'
+        + tab("identity", "Identity")
+        + tab("events", "CAEP &amp; RISC events " + shown)
+        + tab("pep", "Policy enforcement")
+        + "</nav>"
+    )
+
+
+def _panel(tab: str, content: str) -> str:
+    return f'<div role="tabpanel" id="panel" data-tab="{tab}">{content}</div>'
+
+
+def _events_panel(events, state: str, verify: str) -> str:
+    if verify == "sent":
+        notice = '<p class="notice">A verification event was requested; it appears below when the transmitter sends it.</p>'
+    elif verify in ("refused", "failed"):
+        notice = '<p class="problem">The transmitter refused the verification request.</p>'
+    else:
+        notice = ""
+    items = []
+    for event in reversed(list(events)):
+        event_type = event.get("type") if isinstance(event, dict) else ""
+        jti = event.get("jti") if isinstance(event, dict) else None
+        text = "" if event_type is None else str(event_type)
+        if "verification" in text.lower():
+            jti_row = f"<p><small>jti {_esc(jti)}</small></p>" if jti else ""
+            outcome = "about the stream: the verification this session asked for"
+            items.append(
+                f'<li class="log-item"><div class="log-top"><strong>{_esc(text)}</strong></div>'
+                f'<p class="log-outcome">{_esc(outcome)}</p>{jti_row}</li>'
+            )
+        else:
+            items.append(f"<li><p>{_esc(text)}</p></li>")
+    log = f'<ol class="log" id="log">{"".join(items)}</ol>'
+    empty = "" if items else '<p class="empty" id="log-empty">No CAEP or RISC event yet.</p>'
+    return (
+        f'<section class="card"><h2>Shared Signals stream</h2>{notice}'
+        f"<p><small>Shared Signals: {_esc(state)}</small></p>"
+        '<form method="post" action="/signals/verify" class="inline" id="verify-form">'
+        '<button type="submit">Request verification event</button></form></section>'
+        f'<section class="card"><h2>Event log</h2>{log}{empty}</section>'
+    )
+
+
+def _policy_panel(status) -> str:
+    """The public fields /live-status already puts under pep. No PEP is still a tab."""
+    if status is None:
+        return "<h2>Policy enforcement</h2><p>No policy enforcement point is configured.</p>"
+    if not isinstance(status, dict):
+        status = {"status": status}
+    rows = "".join(
+        f"<tr><th>{_esc(key)}</th><td>{_esc(_fact_text(value))}</td></tr>"
+        for key, value in status.items()
+    )
+    return f'<h2>Policy enforcement</h2><table class="facts">{rows}</table>'
+
+
+def _identity_panel(login) -> str:
+    email = _attribute_named(login, ("email", "emailaddress", "mail"))
+    username = _username_of(login)
+    name = _attribute_named(login, ("name",))
+    acr = _attribute_named(login, ("acr",))
+    pairs = (
+        ("Issuer", getattr(login, "issuer", "") or ""),
+        ("Email", email),
+        ("Name", name),
+        ("Username", username),
+        ("acr", acr),
+    )
+    rows = "".join(
+        f"<tr><th>{_esc(label)}</th><td>{_esc(value)}</td></tr>"
+        for label, value in pairs
+        if isinstance(value, str) and value
+    )
+    table = f'<table class="facts">{rows}</table>' if rows else ""
+    issuer = getattr(login, "issuer", "") or ""
+    return (
+        f"<p>Signed in as <strong>{_esc(_display_name(login))}</strong> by {_esc(issuer)}.</p>"
+        f"{table}"
+        '<form method="post" action="/logout"><button>Sign out</button></form>'
+    )
+
+
 class App:
     """The request handler the example application and the demo share."""
 
@@ -188,16 +294,31 @@ class App:
         if path == "/pep-status" and method == "GET":
             return self._pep_status(sid)
 
+        if path == "/signals/verify" and method == "POST":
+            return self._verify(sid, headers)
+
         if path == "/" and method == "GET":
             who = self.sessions.get(sid) if sid else None
-            if who is not None:
-                page = (
-                    f"<p>Signed in as <strong>{_esc(_display_name(who))}</strong> by {_esc(who.issuer)}.</p>"
-                    '<form method="post" action="/logout"><button>Sign out</button></form>'
-                )
-            else:
+            if who is None:
                 page = '<p><a href="/login">Sign in with WS-Federation</a></p>'
-            return 200, [("content-type", "text/html; charset=utf-8")], self._shell(page, who).encode()
+                return 200, [("content-type", "text/html; charset=utf-8")], self._shell(page, who).encode()
+            query = dict(parse_qsl(url.query, keep_blank_values=True))
+            asked = query.get("tab") or ""
+            tab = asked if asked in ("events", "pep") else "identity"
+            if tab == "events":
+                content = _events_panel(self.events, self.receiver_state, query.get("verify") or "")
+            elif tab == "pep":
+                from wsfed_caep.pep import status_map
+
+                content = _policy_panel(status_map(self.rp.pep))
+            else:
+                content = _identity_panel(who)
+            page = (
+                f"<h1>Signed in as {_esc(_display_name(who))}</h1>"
+                f"{_tabs(tab, len(self.events))}"
+                f"{_panel(tab, content)}"
+            )
+            return 200, [("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store")], self._shell(page, who).encode()
 
         if path == "/styles.css" and method == "GET":
             css = (_HERE / "public" / "styles.css").read_bytes() if (_HERE / "public" / "styles.css").exists() else b"body{font-family:sans-serif}\n"
@@ -296,6 +417,23 @@ class App:
             reason = _esc(why(decision))
             body = f"<h1>No decision</h1><p class=\"problem\">The PEP could not decide: {reason}</p>"
         return status, [("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store")], self._shell(body, who).encode()
+
+    def _verify(self, sid: str | None, headers: dict):
+        """POST /signals/verify. Calls SignalsReceiver.verify, then returns to the events tab."""
+        if (self.sessions.get(sid) if sid else None) is None:
+            return 303, [("location", "/"), ("cache-control", "no-store")], b""
+        outcome = "refused"
+        if self.receiver is not None:
+            try:
+                self.receiver.verify(secrets.token_urlsafe(12))
+                outcome = "sent"
+            except Exception as err:
+                print(f"ssf: verification request refused: {err}", flush=True)
+        if "application/json" in (headers.get("accept") or ""):
+            status = 202 if outcome == "sent" else 502
+            raw = json.dumps({"outcome": outcome}).encode()
+            return status, [("content-type", "application/json"), ("cache-control", "no-store")], raw
+        return 303, [("location", f"/?tab=events&verify={outcome}"), ("cache-control", "no-store")], b""
 
     def _pep_status(self, sid: str | None):
         """For a signed-in browser only, as in Rust's demo. Nothing in it is secret."""
