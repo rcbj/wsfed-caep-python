@@ -403,6 +403,12 @@ def status_map(pep) -> dict | None:
         status = pep.status()
         mode = _text_enum(field(status, "mode"))
         stream = _text_enum(field(status, "event_stream"))
+        def maybe(snake):
+            try:
+                return field(status, snake)
+            except AttributeError:
+                return None
+
         return {
             "name": field(status, "name"),
             "mode": mode,
@@ -416,12 +422,36 @@ def status_map(pep) -> dict | None:
             "allowed": field(status, "allowed"),
             "refused": field(status, "refused"),
             "unavailable": field(status, "unavailable"),
+            "undischargeable": maybe("undischargeable"),
+            "recordsQueued": maybe("records_queued"),
             "keyThumbprint": field(status, "key_thumbprint"),
             "lastError": field(status, "last_error"),
             "pdpUrl": field(status, "pdp_url"),
+            "protocolVersion": maybe("protocol_version"),
             "eventStream": stream,
-            "eventsReceived": field(status, "events_received"),
+            "uptimeMs": maybe("uptime"),
+            "sincePolicyUpdateMs": maybe("since_policy_update"),
+            "sinceLastPullMs": maybe("since_last_pull"),
+            "untilNextPullMs": maybe("until_next_pull"),
+            "sinceLastHeartbeatMs": maybe("since_last_heartbeat"),
+            "untilNextHeartbeatMs": maybe("until_next_heartbeat"),
+            "sinceLastEventMs": maybe("since_last_event"),
+            "catalogueToken": maybe("catalogue_token"),
             "catalogueSubjectProperties": field(status, "catalogue_subject_properties"),
+            "pulls": maybe("pulls"),
+            "pullsChanged": maybe("pulls_changed"),
+            "pullFailures": maybe("pull_failures"),
+            "heartbeats": maybe("heartbeats"),
+            "heartbeatFailures": maybe("heartbeat_failures"),
+            "registrations": maybe("registrations"),
+            "eventsReceived": field(status, "events_received"),
+            "eventsIgnored": maybe("events_ignored"),
+            "recordsShipped": maybe("records_shipped"),
+            "recordsDropped": maybe("records_dropped"),
+            "permitCacheEntries": maybe("permit_cache_entries"),
+            "permitCacheHits": maybe("permit_cache_hits"),
+            "meanDecisionMicros": maybe("mean_decision_micros"),
+            "maxDecisionMicros": maybe("max_decision_micros"),
         }
     except Exception:
         return {"error": "status could not be read"}

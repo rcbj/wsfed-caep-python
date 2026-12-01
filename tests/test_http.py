@@ -221,12 +221,12 @@ def test_tabs_policy_counts_and_verification_row():
     app.rp.pep = _Pep()
     status, _fields, payload = app("GET", "/?tab=pep", headers, b"")
     policy = payload.decode()
-    assert "<th>decisions</th><td>4</td>" in policy
-    assert "<th>allowed</th><td>3</td>" in policy
-    assert "<th>refused</th><td>1</td>" in policy
+    assert "<th>Decisions</th><td>4</td>" in policy
+    assert "<th>Allowed</th><td>3</td>" in policy
+    assert "<th>Denied</th><td>1</td>" in policy
     denied = _policy_panel({"denied": 2, "decisions": 5, "allowed": 4, "refused": 1})
-    assert "<th>denied</th><td>2</td>" in denied
-    assert "<th>decisions</th><td>5</td>" in denied
+    assert "<th>Denied</th><td>1</td>" in denied
+    assert "<th>Decisions</th><td>5</td>" in denied
 
     class _Receiver:
         def verify(self, state=None):

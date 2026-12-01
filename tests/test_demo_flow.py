@@ -410,9 +410,9 @@ def _call(app, method, path, cookie=None):
 def _counts(body, decisions, allowed, refused):
     panel = body.split("<h2>Policy enforcement</h2>", 1)[-1]
     for part in (
-        f"<th>decisions</th><td>{decisions}</td>",
-        f"<th>allowed</th><td>{allowed}</td>",
-        f"<th>refused</th><td>{refused}</td>",
+        f"<th>Decisions</th><td>{decisions}</td>",
+        f"<th>Allowed</th><td>{allowed}</td>",
+        f"<th>Denied</th><td>{refused}</td>",
         "<th>holdsPolicy</th><td>true</td>",
         "<th>policyCount</th><td>1</td>",
         f"<th>name</th><td>{_PEP_NAME}</td>",
