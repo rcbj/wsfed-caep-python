@@ -133,6 +133,8 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
     assert published == {"realm": "https://app.example/", "reply_url": "https://app.example/wsfed"}
     explicit = endpoints_for("http://localhost:3000/", "http://localhost:3000/wsfed", {"public_url": "http://app.test:9", "public_url_given": True, "port": 3001})
     assert explicit == {"realm": "http://app.test:9/", "reply_url": "http://app.test:9/wsfed"}
+    plain = endpoints_for("wsfed-caep-python-demo", "http://localhost:3000/wsfed", {"public_url": "http://app.test:9", "public_url_given": True, "port": 3001})
+    assert plain == {"realm": "wsfed-caep-python-demo", "reply_url": "http://app.test:9/wsfed"}
     assert demo_port("3000", "3001") == 3001
     assert demo_port("3001", "") == 3001
     assert demo_port("3002", "nope") == 3002
