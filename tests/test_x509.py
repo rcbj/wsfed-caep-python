@@ -64,4 +64,40 @@ def test_generate_keys_names_the_certificate_after_the_realm(tmp_path: Path):
     from cryptography import x509
 
     cert = x509.load_pem_x509_certificate((tmp_path / "c.pem").read_bytes())
-    assert cert.subject.rfc4514_string() == "CN=wsfed-caep-nodejs relying party http://localhost:3000/"
+    # As Rust's: CN=<demo RP>, OU=<realm>, and the realm as a URI SAN.
+    assert cert.subject.rfc4514_string() == "CN=wsfed-caep-python demo RP,OU=http://localhost:3000/"
+    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert san.get_values_for_type(x509.UniformResourceIdentifier) == ["http://localhost:3000/"]
+    assert "nodejs" not in cert.subject.rfc4514_string()
+
+
+def test_generate_keys_takes_the_realm_and_the_name_from_the_command_line(tmp_path: Path):
+    from cryptography import x509
+
+    printed = []
+    config = tmp_path / "wsfed.json"
+    config.write_text(json.dumps({
+        "realm": "http://localhost:3000/", "replyUrl": "http://localhost:3000/wsfed",
+        "idpMetadata": "x", "privateKey": "k.pem", "certificate": "c.pem",
+    }), encoding="utf-8")
+    main(["generate-keys", "--config", str(config), "--realm", "http://127.0.0.1:3048/", "--bits", "2048"], out=printed.append)
+    cert = x509.load_pem_x509_certificate((tmp_path / "c.pem").read_bytes())
+    assert cert.subject.rfc4514_string() == "CN=wsfed-caep-python demo RP,OU=http://127.0.0.1:3048/"
+    assert "  SAN URI   http://127.0.0.1:3048/\n" in printed
+    realm = "https://rp.example/" + "a" * 80
+    main(["generate-keys", "--key", str(tmp_path / "k2.pem"), "--cert", str(tmp_path / "c2.pem"),
+          "--realm", realm, "--cn", "orders portal RP", "--bits", "2048"], out=lambda _text: None)
+    cert = x509.load_pem_x509_certificate((tmp_path / "c2.pem").read_bytes())
+    assert cert.subject.rfc4514_string() == "CN=orders portal RP,OU=" + realm[:64]
+    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert san.get_values_for_type(x509.UniformResourceIdentifier) == [realm]
+
+
+def test_the_install_script_passes_the_realm_the_demo_serves(tmp_path: Path, monkeypatch):
+    import configure_iya_sts as script
+    import wsfed_caep.cli
+
+    seen = []
+    monkeypatch.setattr(wsfed_caep.cli, "main", lambda argv: seen.append(argv))
+    script._generate_keys("demo/wsfed.json", "http://localhost:3001/")
+    assert seen == [["generate-keys", "--config", "demo/wsfed.json", "--realm", "http://localhost:3001/"]]

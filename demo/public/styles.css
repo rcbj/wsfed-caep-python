@@ -2,3 +2,17 @@
 /* SPDX-License-Identifier: MIT */
 body { font-family: sans-serif; margin: 2rem; }
 a.button, button { padding: 0.4rem 0.8rem; }
+.topbar { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.5rem; }
+.site-nav a { margin-right: 0.8rem; }
+.acct-menu { margin-left: auto; position: relative; }
+.acct-menu > summary { cursor: pointer; list-style: none; }
+.acct-menu > summary::-webkit-details-marker { display: none; }
+.acct-menu .menu { position: absolute; right: 0; z-index: 2; min-width: 16rem; background: #fff; border: 1px solid #ccc; padding: 0.6rem; }
+.menu-name { margin-left: 0.4rem; }
+.menu-row { display: block; background: none; border: 0; text-align: left; width: 100%; }
+.problem { color: #8a1f11; }
+.notice { color: #0b5; }
+.page-tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--line); margin: 1rem 0; }
+.page-tab { padding: 0.5rem 0.9rem; color: var(--muted); text-decoration: none; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; margin-bottom: -1px; }
+.page-tab[aria-selected="true"] { color: var(--fg); border-color: var(--line); background: var(--bg); font-weight: 600; }
+.page-tab .count:not(:empty) { display: inline-block; min-width: 1.4em; padding: 0 0.35em; margin-left: 0.25em; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 0.75rem; text-align: center; }

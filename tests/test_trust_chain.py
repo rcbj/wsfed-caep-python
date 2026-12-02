@@ -169,6 +169,9 @@ def _demo_dir(directory, origin):
     generated.mkdir()
     (generated / "rp.key").write_text(RP_KEY, encoding="utf-8")
     (generated / "rp.crt").write_text(RP_CERT, encoding="utf-8")
+    # The shipped demo names this pair. Configure and the library read it.
+    (generated / "ssf-client.key").write_text(RP_KEY, encoding="utf-8")
+    (generated / "ssf-client.crt").write_text(RP_CERT, encoding="utf-8")
     return demo
 
 

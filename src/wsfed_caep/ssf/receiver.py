@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import threading
@@ -36,7 +37,8 @@ class SignalEvent:
 class SignalsReceiver:
     def __init__(self, transmitter: str, on_end_sessions, tls: dict | None = None, headers=None,
                  events_requested=None, end_on=None, session_index=None, subject_attribute: str | None = None,
-                 description: str | None = None, poll_interval_ms: int = 5000, max_events: int = 50, log=None):
+                 description: str | None = None, poll_interval_ms: int = 5000, max_events: int = 50, log=None,
+                 add_subjects: bool = True, pep=None):
         if not callable(on_end_sessions):
             raise WsFedError("config", "onEndSessions is required")
         if not isinstance(transmitter, str) or not (transmitter.startswith("http://") or transmitter.startswith("https://")):
@@ -45,7 +47,6 @@ class SignalsReceiver:
         self._on_end = on_end_sessions
         self._tls = tls or {}
         self._headers = headers
-        self._events_requested = list(events_requested or DEFAULT_EVENTS_REQUESTED)
         self._end_on = list(end_on or DEFAULT_ENDING_EVENTS)
         self._index = session_index or MemorySessionIndex()
         self._subject_attribute = subject_attribute
@@ -53,6 +54,7 @@ class SignalsReceiver:
         self._poll_interval_ms = poll_interval_ms
         self._max_events = max_events
         self._log = log or _Log()
+        self._add_subjects = add_subjects
         self._config = None
         self._stream = None
         self._keys: list[dict] = []
@@ -63,18 +65,74 @@ class SignalsReceiver:
         self._errs: dict = {}
         self._handlers: dict[str, list] = {}
         self._poll_lock = threading.Lock()
+        self._subject_locks = _KeyedLocks()
+        self._timer_lock = threading.Lock()
+        self._health_lock = threading.Lock()
+        self._subjects = {"added": 0, "removed": 0, "refused": 0, "failed": 0, "last_error": ""}
         self._inflight = None
         self._thread: threading.Thread | None = None
+        self._pep_stream = None
+        requested = list(events_requested or DEFAULT_EVENTS_REQUESTED)
+        kept = None
+        if pep is not None:
+            from wsfed_caep import pep as embedded
+
+            client = embedded.pem_thumbprint((tls or {}).get("key"))
+            theirs = embedded.key_thumbprint(pep)
+            if client and theirs and client == theirs:
+                raise WsFedError(
+                    "config",
+                    "the receiver's TLS client key is pep.assertionKey; the PEP needs a key of its own",
+                )
+            if embedded.wants_events(pep):
+                kept = pep
+                event_name = embedded.policies_changed_event()
+                if event_name not in requested:
+                    requested.append(event_name)
+
+                def _policy(event, policy_pep=pep, name=event_name):
+                    try:
+                        embedded.on_policy_event(policy_pep, getattr(event, "payload", {}) or {})
+                    except Exception as err:
+                        self._log.warn(f"ssf: a handler for {name} threw (the SET is still acknowledged): {err}")
+
+                self._handlers.setdefault(event_name, []).append(_policy)
+        self._events_requested = requested
+        self._pep = kept
 
     @property
     def stream(self):
         return self._stream
 
+    @property
+    def events_requested(self) -> list[str]:
+        """The event types this receiver asks its stream for."""
+        return list(self._events_requested)
+
+    def is_tracked(self, local_id: str) -> bool:
+        """Tracked, not untracked, not past its expiry, and not ended by an event."""
+        return self._index.contains(local_id)
+
+    def subjects_health(self) -> dict:
+        """What Add Subject and Remove Subject have done since the receiver was made."""
+        with self._health_lock:
+            return dict(self._subjects)
+
     def track(self, local_id: str, login, expires_at=None) -> None:
-        self._index.add(tracked_from(local_id, login, self._subject_attribute, expires_at))
+        """Tracks a local session and, when add_subjects is on and the receiver is running, asks the transmitter to send events about that person.
+
+        The call is inline and never fails the sign-in. A track and an untrack
+        of the same person are serialised, index change and subject call
+        together, so the transmitter's last word on a person matches the index.
+        """
+        session = tracked_from(local_id, login, self._subject_attribute, expires_at)
+        with self._subject_locks.held(_subject_key(session)):
+            self._index.add(session)
+            self._subject_call(True, session)
 
     def untrack(self, local_id: str) -> None:
-        self._index.remove(local_id)
+        """Stops tracking a local session and removes the subject when it was the last one."""
+        self._forget(local_id)
 
     def on(self, event_type: str, handler):
         self._handlers.setdefault(event_type, []).append(handler)
@@ -127,7 +185,7 @@ class SignalsReceiver:
             all_streams = raw if isinstance(raw, list) else ([raw] if raw else [])
             mine = next((item for item in all_streams if isinstance(item, dict) and item.get("delivery", {}).get("method") == POLL_METHOD and item.get("stream_id")), None)
             if mine:
-                return mine
+                return self._with_requested_events(mine, endpoint)
         elif listed["status"] != 404:
             raise WsFedError("ssf", f"listing the streams at {endpoint} answered {listed['status']}: {json.dumps(listed['json'])[:300]}")
         body = {"delivery": {"method": POLL_METHOD}, "events_requested": self._events_requested}
@@ -147,17 +205,38 @@ class SignalsReceiver:
         self._stream = self._ensure_stream()
         if not (self._stream.get("delivery") or {}).get("endpoint_url"):
             raise WsFedError("ssf", "the stream has no poll endpoint_url")
+        if self._pep is not None:
+            carried = self._carries(self._stream, "events_delivered")
+            if not isinstance(self._stream.get("events_delivered"), list):
+                carried = self._carries(self._stream, "events_requested")
+            if not isinstance(self._stream.get("events_delivered"), list) and not isinstance(self._stream.get("events_requested"), list):
+                carried = True
+            self._pep_stream = self._stream_state("requested" if carried else "excluded")
+            self._report_pep_stream(self._pep_stream)
         self._running = True
         delivered = self._stream.get("events_delivered") or []
         self._log.info(f"ssf: polling stream {self._stream.get('stream_id')} at {self._stream['delivery']['endpoint_url']}, delivering {len(delivered)} event type(s)")
+        if self._add_subjects and self._pep is not None:
+            from wsfed_caep.pep import config_of, field
+
+            try:
+                application = field(config_of(self._pep), "application")
+            except Exception:
+                application = None
+            if application:
+                self._send_subject(True, {"format": "opaque", "id": application})
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
-        self._running = False
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        # Under _timer_lock, so a poll finishing now cannot arm a timer after
+        # this cancels the last one.
+        with self._timer_lock:
+            self._running = False
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+        self._report_pep_stream(self._stream_state("down") if self._pep is not None else None)
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=20)
@@ -174,10 +253,11 @@ class SignalsReceiver:
         except Exception as err:
             self._log.warn(f"ssf: poll failed: {err}")
             delay = min(self._poll_interval_ms * 4, 60_000)
-        if self._running:
-            self._timer = threading.Timer(delay / 1000, self._loop)
-            self._timer.daemon = True
-            self._timer.start()
+        with self._timer_lock:
+            if self._running:
+                self._timer = threading.Timer(delay / 1000, self._loop)
+                self._timer.daemon = True
+                self._timer.start()
 
     def poll_once(self) -> bool:
         with self._poll_lock:
@@ -195,8 +275,10 @@ class SignalsReceiver:
             return flight["result"]
         try:
             flight["result"] = self._poll_now()
+            self._report_pep_stream(self._pep_stream)
             return flight["result"]
         except Exception as err:
+            self._report_pep_stream(self._stream_state("down") if self._pep is not None else None)
             flight["error"] = err
             raise
         finally:
@@ -278,7 +360,7 @@ class SignalsReceiver:
                     event.ended = False
                 if event.ended:
                     for local_id in sessions:
-                        self._index.remove(local_id)
+                        self._forget(local_id)
             for handler in [*(self._handlers.get(event_type) or []), *(self._handlers.get("*") or [])]:
                 try:
                     handler(event)
@@ -308,3 +390,193 @@ class SignalsReceiver:
         response = self._call("POST", endpoint, body)
         if response["status"] not in (200, 204):
             raise WsFedError("ssf", f"verification answered {response['status']}")
+
+    def _with_requested_events(self, found: dict, endpoint: str) -> dict:
+        """A stream found rather than created can predate an event type this receiver asks for now.
+
+        PATCH merges the missing types in. A transmitter that refuses leaves
+        the stream as it was; the receiver still starts.
+        """
+        requested = self._event_names(found.get("events_requested"))
+        if requested is None:
+            requested = self._event_names(found.get("events_delivered"))
+        if requested is None:
+            return found
+        missing = [event for event in self._events_requested if event not in requested]
+        if not missing:
+            return found
+        stream_id = str(found.get("stream_id"))
+        body = {"stream_id": stream_id, "events_requested": [*requested, *missing]}
+        try:
+            updated = self._call("PATCH", endpoint, body)
+            nxt = updated["json"] if isinstance(updated["json"], dict) else None
+            if updated["status"] == 200 and isinstance(nxt, dict) and stream_id == str(nxt.get("stream_id")):
+                if "delivery" not in nxt and found.get("delivery") is not None:
+                    nxt["delivery"] = found["delivery"]
+                return nxt
+            self._log.error(
+                f"ssf: adding {', '.join(missing)} to stream {stream_id} answered {updated['status']}: {json.dumps(updated['json'])[:300]}"
+            )
+        except Exception as err:
+            self._log.error(f"ssf: adding {', '.join(missing)} to stream {stream_id} failed: {err}")
+        return found
+
+    def _forget(self, local_id: str) -> None:
+        while True:
+            # The key comes from the indexed session; the lock is taken before
+            # the session is removed, and the removal checks it is the same
+            # session, so a concurrent re-track under another person retries.
+            key = self._key_of(local_id)
+            if key is None:
+                return
+            with self._subject_locks.held(key):
+                if self._key_of(local_id) != key:
+                    continue
+                self._forget_held(local_id)
+                return
+
+    def _key_of(self, local_id: str):
+        """The lock key of a tracked session, or None when it is not tracked.
+        An index without peek() shares one key for every person."""
+        peek = getattr(self._index, "peek", None)
+        if peek is None:
+            return "*" if self._index.contains(local_id) else None
+        session = peek(local_id)
+        return None if session is None else _subject_key(session)
+
+    def _forget_held(self, local_id: str) -> None:
+        session = self._index.take(local_id)
+        if session is None:
+            return
+        person = session.get("person")
+        email = session.get("email")
+        if person:
+            others = self._index.by_person(person)
+        elif email:
+            others = self._index.by_email(email)
+        else:
+            others = []
+        if not others:
+            self._subject_call(False, session)
+
+    def _subject_call(self, add: bool, session: dict) -> None:
+        """Add Subject or Remove Subject for a tracked person. Never retried, never an error to the caller."""
+        if not self._add_subjects or not self._running:
+            return
+        issuer = "" if not self._config or self._config.get("issuer") is None else str(self._config.get("issuer"))
+        subject = self._subject_of_session(session, issuer)
+        if subject is None:
+            return
+        self._send_subject(add, subject)
+
+    @staticmethod
+    def _subject_of_session(session: dict, issuer: str) -> dict | None:
+        person = session.get("person")
+        if person and issuer:
+            return {"format": "iss_sub", "iss": issuer, "sub": person}
+        email = session.get("email")
+        if email:
+            return {"format": "email", "email": email}
+        return None
+
+    def _send_subject(self, add: bool, subject: dict) -> None:
+        """Add Subject or Remove Subject for ``subject`` on this stream, once. Counted, never thrown."""
+        name = "add_subject_endpoint" if add else "remove_subject_endpoint"
+        endpoint = "" if not self._config or self._config.get(name) is None else str(self._config.get(name))
+        stream_id = "" if not self._stream or self._stream.get("stream_id") is None else str(self._stream.get("stream_id"))
+        if not endpoint or endpoint == "null" or not stream_id or stream_id == "null":
+            return
+        body = {"stream_id": stream_id, "subject": subject}
+        if add:
+            body["verified"] = True
+        what = "adding" if add else "removing"
+        fmt = subject.get("format")
+        try:
+            outcome = self._call("POST", endpoint, body)
+            line = f"ssf: {what} a subject ({fmt}) on stream {stream_id} answered {outcome['status']}: {json.dumps(outcome['json'])[:300]}"
+            with self._health_lock:
+                if 200 <= outcome["status"] < 300:
+                    self._subjects["added" if add else "removed"] += 1
+                    return
+                if 400 <= outcome["status"] < 500:
+                    self._subjects["refused"] += 1
+                else:
+                    self._subjects["failed"] += 1
+                self._subjects["last_error"] = line
+            if outcome["status"] == 403:
+                self._log.warn(line)
+            else:
+                self._log.error(line)
+        except Exception as err:
+            line = f"ssf: {what} a subject ({fmt}) on stream {stream_id} failed: {err}"
+            with self._health_lock:
+                self._subjects["failed"] += 1
+                self._subjects["last_error"] = line
+            self._log.error(line)
+
+    def _report_pep_stream(self, state) -> None:
+        if self._pep is None or state is None:
+            return
+        from wsfed_caep.pep import set_event_stream
+
+        try:
+            set_event_stream(self._pep, state)
+        except Exception as err:
+            self._log.warn(f"ssf: the PEP was not told the stream state: {err}")
+
+    def _stream_state(self, name: str):
+        from wsfed_caep.pep import stream_state
+
+        return stream_state(name)
+
+    @staticmethod
+    def _carries(stream: dict, name: str) -> bool:
+        from wsfed_caep.pep import policies_changed_event
+
+        listed = stream.get(name)
+        if not isinstance(listed, list):
+            return False
+        wanted = policies_changed_event()
+        return any(str(item) == wanted for item in listed)
+
+    @staticmethod
+    def _event_names(value) -> list[str] | None:
+        if not isinstance(value, list):
+            return None
+        return [str(item) for item in value if item is not None]
+
+
+def _subject_key(session: dict) -> str:
+    """Which person a session's Add and Remove Subject calls are about."""
+    person = session.get("person")
+    if person:
+        return "person:" + str(person)
+    email = session.get("email")
+    if email:
+        return "email:" + str(email).lower()
+    return "*"
+
+
+class _KeyedLocks:
+    """A lock per key, dropped when nobody holds or waits for it."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[str, list] = {}
+
+    @contextlib.contextmanager
+    def held(self, key: str):
+        with self._guard:
+            entry = self._locks.get(key)
+            if entry is None:
+                entry = [threading.RLock(), 0]
+                self._locks[key] = entry
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._guard:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    self._locks.pop(key, None)

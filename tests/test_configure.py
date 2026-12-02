@@ -45,7 +45,7 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
     assert plan[0]["path"].endswith("/admin-api/applications/create")
     assert plan[0]["body"] == {
         "identifier": "http://localhost:3000/",
-        "name": "wsfed-caep-nodejs demo",
+        "name": "wsfed-caep-python demo",
         "protocols": ["wsfed"],
         "fields": {"wsfedRealm": ["http://localhost:3000/"], "wsfedReplyUrl": ["http://localhost:3000/wsfed"]},
     }
@@ -59,14 +59,22 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
     with_ssf.write_text(json.dumps({**json.loads(config.read_text()), "ssf": {"transmitter": "https://localhost:8081"}}), encoding="utf-8")
     ssf_files = files_of(str(with_ssf))
     assert ssf_files["ssf_transmitter"] == "https://localhost:8081"
-    calls = ssf_calls(ssf_files, "https://localhost:8081", "PEM")
-    assert [call["path"].replace("https://localhost:8081/admin-api", "") for call in calls] == [
-        "/applications/add", "/roles/add-member", "/tls/trust/add", "/applications/add-certificate",
+    calls = ssf_calls(ssf_files, "https://localhost:8081")
+    assert [call["path"].split("/admin-api", 1)[1].split("?", 1)[0] for call in calls] == [
+        "/applications/add",
+        "/roles/add-member",
+        "/applications",
+        "/applications/issue-tls-client-certificate",
+        "/tls/trust/remove",
+        "/applications/remove-certificate",
     ]
     assert calls[0]["body"] == {"application": "http://localhost:3000/", "attribute": "oauthAllowedScope", "value": "ssf.manage"}
     assert calls[1]["body"] == {"role": "SSF_MANAGE", "kind": "application", "member": "http://localhost:3000/"}
-    assert any(call["path"].endswith("/applications/add-certificate") for call in plan_for(ssf_files, "https://localhost:8081", ""))
-    assert not any(call["path"].endswith("/applications/add-certificate") for call in plan_for(files_of(str(config)), "https://localhost:8081", ""))
+    assert calls[3]["body"]["keyAlg"] == "ec-p256"
+    assert any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(ssf_files, "https://localhost:8081", ""))
+    assert not any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(files_of(str(config)), "https://localhost:8081", ""))
+    assert ssf_files["ssf_client_key"].endswith("generated/ssf-client.key")
+    assert ssf_files["ssf_client_cert"].endswith("generated/ssf-client.crt")
 
     off = tmp_path / "wsfed-signals-off.json"
     off.write_text(json.dumps({**json.loads(config.read_text()), "signals": False, "ssf": {"transmitter": "https://localhost:8081"}}), encoding="utf-8")
@@ -75,12 +83,22 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
     assert off_files["ssf_transmitter"] == "https://localhost:8081"
     assert off_files["realm"] == "http://localhost:3000/"
     assert off_files["reply_url"] == "http://localhost:3000/wsfed"
-    assert not any(call["path"].endswith("/applications/add-certificate") for call in plan_for(off_files, "https://localhost:8081", ""))
+    assert not any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(off_files, "https://localhost:8081", ""))
     assert not any(call["path"].endswith("/roles/add-member") for call in plan_for(off_files, "https://localhost:8081", ""))
     on = tmp_path / "wsfed-signals-on.json"
     on.write_text(json.dumps({**json.loads(config.read_text()), "signals": True, "ssf": {"transmitter": "https://localhost:8081"}}), encoding="utf-8")
     assert "signals" not in files_of(str(on))
-    assert any(call["path"].endswith("/applications/add-certificate") for call in plan_for(files_of(str(on)), "https://localhost:8081", ""))
+    assert any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(files_of(str(on)), "https://localhost:8081", ""))
+    nightly = plan_for(files_of(str(on)), "https://localhost:8081", "wsfed-demo-user")
+    assert not any("define-person-attribute" in call["path"] or "set-attribute" in call["path"] for call in nightly)
+    with_attr = plan_for(files_of(str(on)), "https://localhost:8081", "wsfed-demo-user", True)
+    assert any(call["path"].endswith("/policies/define-person-attribute") for call in with_attr)
+    assert any(call["body"] and call["body"].get("attribute") == "attr1" for call in with_attr)
+    parsed_pep = parse_args(["--idp", "https://idp.test/", "--pep"], {})
+    assert parsed_pep["pep"] == "local"
+    parsed_central = parse_args(["--idp", "https://idp.test/", "--pep", "central", "--pep-name", "pep-other"], {})
+    assert parsed_central["pep"] == "central"
+    assert parsed_central["pep_name"] == "pep-other"
     bad = tmp_path / "wsfed-signals-bad.json"
     bad.write_text(json.dumps({**json.loads(config.read_text()), "signals": "no"}), encoding="utf-8")
     with pytest.raises(ValueError, match="signals must be true or false"):
@@ -115,6 +133,8 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
     assert published == {"realm": "https://app.example/", "reply_url": "https://app.example/wsfed"}
     explicit = endpoints_for("http://localhost:3000/", "http://localhost:3000/wsfed", {"public_url": "http://app.test:9", "public_url_given": True, "port": 3001})
     assert explicit == {"realm": "http://app.test:9/", "reply_url": "http://app.test:9/wsfed"}
+    plain = endpoints_for("wsfed-caep-python-demo", "http://localhost:3000/wsfed", {"public_url": "http://app.test:9", "public_url_given": True, "port": 3001})
+    assert plain == {"realm": "wsfed-caep-python-demo", "reply_url": "http://app.test:9/wsfed"}
     assert demo_port("3000", "3001") == 3001
     assert demo_port("3001", "") == 3001
     assert demo_port("3002", "nope") == 3002
