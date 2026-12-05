@@ -412,9 +412,32 @@ def _metadata_xml(realm: str, reply_url: str) -> str:
     )
 
 
+def wait_until_readable(path, label, seconds=None):
+    """Poll until path is a non-empty file. The realm writes the Shared Signals
+    client certificate after the application exists. SSF_CLIENT_WAIT_SECONDS
+    overrides the bound; 0 checks once."""
+    import time
+    if seconds is None:
+        seconds = float(os.environ.get("SSF_CLIENT_WAIT_SECONDS", "30"))
+    target = Path(path)
+    deadline = time.monotonic() + max(float(seconds), 0)
+    while True:
+        try:
+            if target.is_file() and target.stat().st_size > 0:
+                return
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{label} was not a readable file ({target})")
+        time.sleep(0.2)
+
+
 def metadata_for(config_path: str, realm: str, reply_url: str) -> str:
     raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
     raw.pop("idpCa", None)
+    # The metadata carries the protocol key pair only. ssf.clientCertificate
+    # and ssf.clientKey may not exist yet: the realm issues them later in this run.
+    raw.pop("ssf", None)
     raw["realm"] = realm
     raw["replyUrl"] = reply_url
     try:
@@ -882,6 +905,9 @@ def main(argv: list[str] | None = None) -> None:
             if not reply["body"].get("ok"):
                 print(f"  {call['why']}: already so ({errors[:160]})")
         issue_ssf_client_certificate(api, get, files, args["config"])
+        if files.get("ssf_client_key") and files.get("ssf_client_cert"):
+            wait_until_readable(files["ssf_client_key"], "ssf.clientKey")
+            wait_until_readable(files["ssf_client_cert"], "ssf.clientCertificate")
         retire_pinned_certificate(api, files)
         print(f"Shared Signals: {files['realm']} holds SSF_MANAGE and authenticates to /ssf/* with the TLS client certificate its realm issued it (mutual TLS).")
     url = idp_metadata_url(base, files["realm"])

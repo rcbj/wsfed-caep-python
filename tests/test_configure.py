@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from configure_iya_sts import (  # noqa: E402
     idp_metadata_url,
     metadata_for,
     on_port,
+    wait_until_readable,
     parse_args,
     plan_for,
     realm_of,
@@ -156,9 +158,23 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
         "realm": "http://localhost:3000/",
         "replyUrl": "http://localhost:3000/wsfed",
         "idpMetadata": "https://idp.example/metadata",
+        "ssf": {"clientKey": "generated/missing.key", "clientCertificate": "generated/missing.crt"},
     }), encoding="utf-8")
     xml = metadata_for(str(meta), "http://localhost:3001/", "http://localhost:3001/wsfed")
     assert 'entityID="http://localhost:3001/"' in xml
     assert "<wsa:Address>http://localhost:3001/wsfed</wsa:Address>" in xml
     assert "localhost:3000" not in xml
-    assert json.loads(meta.read_text())["realm"] == "http://localhost:3000/"
+    saved = json.loads(meta.read_text())
+    assert saved["realm"] == "http://localhost:3000/"
+    assert saved["ssf"]["clientKey"] == "generated/missing.key"
+
+
+def test_metadata_ignores_a_missing_ssf_client_and_the_wait_is_bounded(tmp_path: Path):
+    present = tmp_path / "already.txt"
+    present.write_text("x", encoding="utf-8")
+    wait_until_readable(present, "ssf.clientKey", 0.3)
+    missing = tmp_path / "missing.key"
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="was not a readable file"):
+        wait_until_readable(missing, "ssf.clientKey", 0.3)
+    assert time.monotonic() - started < 2

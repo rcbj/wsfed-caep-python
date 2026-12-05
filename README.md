@@ -137,7 +137,7 @@ All of it is public; none of it is a secret.
 | iya-sts's listener CA chain | `idpCa` → `generated/idp-ca.pem`, written by the install script on every run through `scripts/trust_chain.py` and copied into the demo image at `/app/demo/generated/idp-ca.pem`. | iya-sts's TLS certificate, for the metadata fetch, every Shared Signals call, and the PEP's calls (`tlsCa` defaults to `idpCa`). |
 | The identity provider's metadata | `idpMetadata` → `generated/idp-metadata.xml`. | The XML signature on every security token. Its `entityID` is the PEP's default `pdpUrl`. |
 | The transmitter's JWKS | Fetched at run time from the transmitter's `jwks_uri`. | The signature on every Security Event Token. |
-| The relying party's metadata | `generated/rp-metadata.xml`, written by the install script. | Nothing here; it is for an identity provider that wants this relying party's encryption certificate. |
+| The relying party's metadata | `generated/rp-metadata.xml`, written by the install script before the Shared Signals client certificate exists, so the document does not read that certificate. After the realm issues it, the script waits until `ssf.clientKey` and `ssf.clientCertificate` are readable. | Nothing here; it is for an identity provider that wants this relying party's encryption certificate. |
 
 ### Development and product iya-sts
 
