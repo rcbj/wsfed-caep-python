@@ -21,8 +21,11 @@ pair and writes iya-sts's listener CA trust chain where idpCa names it
 (demo/generated/idp-ca.pem). THEN the demo image is built again, which bakes
 that chain in (only the demo/ layer changes), and THEN the demo runs from it.
 Nothing here fetches the CA for the demo, rewrites idpCa, or mounts a CA into
-the demo container: only the key pair and the IdP metadata are mounted, file
-by file. This script reads the saved chain for its own HTTPS client. Secrets
+the demo container. The key pair and the IdP metadata are mounted, file by
+file, and the receiver's ssf-client.key and ssf-client.crt once they are
+readable. The install script writes those after the application exists, and
+this script waits for them. This script reads the saved chain for its own
+HTTPS client. Secrets
 reach docker as -e NAME from the environment, never on a command line, and no
 log line carries a URL from the sign-in (its query and path hold opaque
 handles): each request is logged by a fixed label.
@@ -754,7 +757,45 @@ def start_demo(image, demo_name, demo_port, demo_origin, mounts, env=None):
     raise RuntimeError("the demo /healthz did not answer ok")
 
 
+def wait_until_readable(path, label, seconds=None):
+    """Poll until path is a non-empty file. SSF_CLIENT_WAIT_SECONDS overrides the bound; 0 checks once."""
+    if seconds is None:
+        seconds = float(os.environ.get("SSF_CLIENT_WAIT_SECONDS", "30"))
+    target = Path(path)
+    deadline = time.monotonic() + max(float(seconds), 0)
+    while True:
+        try:
+            if target.is_file() and target.stat().st_size > 0:
+                return
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{label} was not a readable file ({target})")
+        time.sleep(0.2)
+
+
+def wait_for_ssf_client_files(config):
+    """The realm writes the receiver's TLS client certificate after the application exists."""
+    raw = json.loads(Path(config).read_text(encoding="utf-8"))
+    if raw.get("signals") is False:
+        return
+    ssf = raw.get("ssf") if isinstance(raw.get("ssf"), dict) else {}
+    base = Path(config).parent
+    for member in ("clientKey", "clientCertificate"):
+        value = ssf.get(member)
+        if not isinstance(value, str) or not value:
+            continue
+        text = value[5:] if value.startswith("file:") else value
+        if "-----BEGIN" in text or text.startswith("env:"):
+            continue
+        path = Path(text) if Path(text).is_absolute() else (base / text)
+        wait_until_readable(path, f"ssf.{member}")
+
+
 def _mounts_for(demo_dir: Path, pep: bool) -> list:
+    config = demo_dir / "wsfed.json"
+    if config.is_file():
+        wait_for_ssf_client_files(config)
     names = ["rp.key", "rp.crt", "idp-metadata.xml"]
     if (demo_dir / "generated" / "ssf-client.key").exists():
         names += ["ssf-client.key", "ssf-client.crt"]
@@ -806,6 +847,7 @@ def provision(work, sts_origin, demo_origin, username, password, secret, image, 
     ca_file = demo_dir / "generated" / "idp-ca.pem"
     if "BEGIN CERTIFICATE" not in (ca_file.read_text(encoding="utf-8") if ca_file.exists() else ""):
         raise RuntimeError(f"the install script did not write {ca_file}")
+    wait_for_ssf_client_files(config)
     out = {"demo_dir": demo_dir, "config": config, "ca_file": ca_file, "pep": {}, "ssfClientCertificate": (demo_dir / "generated" / "ssf-client.crt").exists()}
     if pep:
         written = json.loads(config.read_text(encoding="utf-8"))

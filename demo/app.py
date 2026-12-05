@@ -671,7 +671,56 @@ def _config_path(argv: list[str]) -> Path:
     return Path(configured) if configured else _HERE / "wsfed.json"
 
 
+_ssf_wait_deadline = None
+
+
+def wait_for_ssf_client_files(config_path: Path) -> None:
+    """The realm writes the receiver certificate after the application exists.
+
+    One deadline per process. A file that never appears is left for the loader,
+    which reports it. This function does not raise its own error.
+    """
+    global _ssf_wait_deadline
+    import time
+    try:
+        raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return
+    if raw.get("signals") is False:
+        return
+    ssf = raw.get("ssf") if isinstance(raw.get("ssf"), dict) else {}
+    base = Path(config_path).parent
+    paths = []
+    for member in ("clientKey", "clientCertificate"):
+        value = ssf.get(member)
+        if not isinstance(value, str) or not value:
+            continue
+        text = value[5:] if value.startswith("file:") else value
+        if "-----BEGIN" in text or text.startswith("env:"):
+            continue
+        paths.append(Path(text) if Path(text).is_absolute() else base / text)
+    if not paths:
+        return
+    if _ssf_wait_deadline is None:
+        try:
+            seconds = float(os.environ.get("SSF_CLIENT_WAIT_SECONDS", "30"))
+        except ValueError:
+            seconds = 30
+        _ssf_wait_deadline = time.monotonic() + max(seconds, 0)
+    for path in paths:
+        while True:
+            try:
+                if path.is_file() and path.stat().st_size > 0:
+                    break
+            except OSError:
+                pass
+            if time.monotonic() >= _ssf_wait_deadline:
+                return
+            time.sleep(0.2)
+
+
 def load_party(config_path: Path, port: int, public_url: str, public_url_given: bool) -> tuple[RelyingParty, dict]:
+    wait_for_ssf_client_files(config_path)
     raw = json.loads(config_path.read_text(encoding="utf-8"))
     endpoints = endpoints_for(
         raw.get("realm") or "",
