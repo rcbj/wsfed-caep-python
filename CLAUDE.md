@@ -29,7 +29,7 @@ Omitted or `true` means on. The resolved configuration omits `signals` in that c
 docker build --target test .
 ```
 
-The `test` stage runs `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest` in `python:3.11-slim`. GitHub Actions uses `docker build --target test`. Do not run pytest on the host. The demo image does not run the suite. It installs the same package, and `openssl`, because the install script's `--pep` key is made there.
+The `test` stage runs `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest` in `python:3.15-slim`. GitHub Actions uses `docker build --target test`. Do not run pytest on the host. The demo image does not run the suite. It installs the same package, and `openssl`, because the install script's `--pep` key is made there.
 
 Pytest covers the stub IdP (a signed SAML assertion the library accepts), replay, metadata, the self-signed certificate, the SSF poll receiver, the setup script's plan, the embedded PEP against a stub PDP, the AuthZEN table in `local` mode, and the demo handler. Those tests do not start iya-sts. The PEP tests need `iya_pep`, which the image installs.
 
