@@ -42,7 +42,7 @@ iya-sts-live-wsfed-caep-python.
 says local and is baked in before the image is built again. The demo runs
 central first. After the sign-in, GET /orders/42 must be 200 and POST
 /orders/42 403, and GET /attribute-protected 200. A second user,
-wsfed-demo-user-denied, has attr1=not-abc123 and must be 403 (a Deny) on that
+wsfed-caep-python-demo-user-denied, has attr1=not-abc123 and must be 403 (a Deny) on that
 page and 200 on GET /orders/42. After the two Shared Signals events the demo
 runs again with WSFED_CONFIG=/app/demo/wsfed.pep-local.json: the same checks,
 then the application's own policy is rewritten to deny read, and within
@@ -87,7 +87,7 @@ PROFILE = {
     "configure": ["python", "scripts/configure_iya_sts.py"],
     "config_file": "demo/wsfed.json",
     "password_env": "WSFED_DEMO_USER_PASSWORD",
-    "test_user": "wsfed-demo-user",
+    "test_user": "wsfed-caep-python-demo-user",
 }
 
 
