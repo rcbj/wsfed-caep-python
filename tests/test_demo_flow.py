@@ -10,7 +10,7 @@ is refused before that policy, so the planted claims carry only acr. The
 subject id is the NameID. There is no name claim and no username attribute,
 so neither becomes a property. authn_instant is omitted, so auth_time is
 not a property. The only subject property is acr. The PIP returns abc123
-only when the body contains that id wrapped as >wsfed-demo-user<.
+only when the body contains that id wrapped as >wsfed-caep-python-demo-user<.
 
 The policy tab, /live-status, and /pep-status all render status_map, which
 includes decisions, allowed, and refused.
@@ -32,7 +32,7 @@ from wsfed_caep import RelyingParty, SignalsReceiver  # noqa: E402
 from wsfed_caep.ssf.events import EVENT  # noqa: E402
 from wsfed_caep.token import WsFedLogin  # noqa: E402
 
-_ALLOWED = "wsfed-demo-user"
+_ALLOWED = "wsfed-caep-python-demo-user"
 _DENIED = "wsfed-demo-denied"
 _PEP_NAME = "pep-wsfed-python"
 _AUD = "wsfed-caep-demo"
@@ -494,8 +494,8 @@ def test_demo_flow_matches_the_policy(tmp_path):
             _require(status, body, 401, ["<h1>Sign in</h1>", "Sign in to continue."])
         status, home, _location = _call(app, "GET", "/", allowed)
         _require(status, home, 200, [
-            "<h1>Signed in as wsfed-demo-user</h1>",
-            "Signed in as <strong>wsfed-demo-user</strong>",
+            "<h1>Signed in as wsfed-caep-python-demo-user</h1>",
+            "Signed in as <strong>wsfed-caep-python-demo-user</strong>",
             "by https://localhost:8081",
             'role="tablist"',
             'role="tab"',
