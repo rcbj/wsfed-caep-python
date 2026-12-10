@@ -123,9 +123,9 @@ If the application's entry restricts its Shared Signals streams with `ssfAllowed
 pip install "wsfed-caep[pep]" -r requirements-pep.txt
 ```
 
-The package is optional, the `pep` extra, as Rust's `pep` feature is. `requirements-pep.txt` pins it to one iya-pep-python commit (`git+https://github.com/rcbj/iya-pep-python.git@<sha>`), never a branch. The extra names the package without the URL because PyPI refuses a package whose metadata names one, and `iya-pep` is not on PyPI. A checkout without it still imports `wsfed_caep` and works. A configuration with a `pep` section is refused at load: `pep is configured, and the iya-pep package is not installed: install the optional iya-pep package: pip install "wsfed-caep[pep]" -r requirements-pep.txt ...`. The engine is not vendored.
+The package is optional, the `pep` extra, as Rust's `pep` feature is. `iya-pep` is on PyPI. The extra names the lowest release that works (`iya-pep>=0.1.0`), and `requirements-pep.txt` pins the release this library is tested with (`iya-pep==0.1.0`), by version, never a git commit or a branch. A checkout without it still imports `wsfed_caep` and works. A configuration with a `pep` section is refused at load: `pep is configured, and the iya-pep package is not installed: install the optional iya-pep package: pip install "wsfed-caep[pep]" -r requirements-pep.txt ...`. The engine is not vendored.
 
-The Dockerfile `test` stage and the demo stage install the extra from that pin before `pytest` and before the demo. The fetch is one attempt. A failure stops the image build. `tests/test_pep_pin.py` checks that the installed package is the pinned commit, and the PEP tests import it outright, so none of them skips.
+The Dockerfile `test` stage and the demo stage install the extra from that pin before `pytest` and before the demo. The fetch is one attempt. A failure stops the image build. `tests/test_pep_pin.py` checks that the installed package is the pinned release, from PyPI, and the PEP tests import it outright, so none of them skips.
 
 JSON members are camelCase (`pdpUrl`, `assertionKey`, `pollIntervalMs`). Methods on this library are snake_case.
 
