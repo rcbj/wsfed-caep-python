@@ -43,7 +43,7 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
     assert files["rp_metadata"] == str((tmp_path / "generated" / "rp-metadata.xml").resolve())
     assert files["idp_ca"] == str((tmp_path / "generated" / "idp-ca.pem").resolve())
     assert files["reply_url"] == "http://localhost:3000/wsfed"
-    plan = plan_for(files, "https://localhost:8081", "wsfed-demo-user")
+    plan = plan_for(files, "https://localhost:8081", "wsfed-caep-python-demo-user")
     assert plan[0]["path"].endswith("/admin-api/applications/create")
     assert plan[0]["body"] == {
         "identifier": "http://localhost:3000/",
@@ -91,9 +91,9 @@ def test_files_plan_signals_and_ports(tmp_path: Path):
     on.write_text(json.dumps({**json.loads(config.read_text()), "signals": True, "ssf": {"transmitter": "https://localhost:8081"}}), encoding="utf-8")
     assert "signals" not in files_of(str(on))
     assert any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in plan_for(files_of(str(on)), "https://localhost:8081", ""))
-    nightly = plan_for(files_of(str(on)), "https://localhost:8081", "wsfed-demo-user")
+    nightly = plan_for(files_of(str(on)), "https://localhost:8081", "wsfed-caep-python-demo-user")
     assert not any("define-person-attribute" in call["path"] or "set-attribute" in call["path"] for call in nightly)
-    with_attr = plan_for(files_of(str(on)), "https://localhost:8081", "wsfed-demo-user", True)
+    with_attr = plan_for(files_of(str(on)), "https://localhost:8081", "wsfed-caep-python-demo-user", True)
     assert any(call["path"].endswith("/policies/define-person-attribute") for call in with_attr)
     assert any(call["body"] and call["body"].get("attribute") == "attr1" for call in with_attr)
     parsed_pep = parse_args(["--idp", "https://idp.test/", "--pep"], {})
