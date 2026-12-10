@@ -32,7 +32,7 @@ _SEGMENT = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$
 # ``pep`` extra, as Rust's ``pep`` feature is optional.
 INSTALL_HINT = (
     'install the optional iya-pep package: pip install "wsfed-caep[pep]" '
-    '-r requirements-pep.txt (the exact iya-pep-python commit this library is tested with)'
+    '-r requirements-pep.txt (the iya-pep release this library is tested with)'
 )
 
 

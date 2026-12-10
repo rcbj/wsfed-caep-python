@@ -43,7 +43,7 @@ The generated certificate's subject is `CN=wsfed-caep-python demo RP` (or `--cn`
 
 Ask iya-sts's authorization policy whether a signed-in person may act on a resource, through the embedded Remote PEP (the shared [`iya-pep`](https://github.com/rcbj/iya-pep-python) package; iya-sts [#1206](https://github.com/rcbj/iya-sts/issues/1206)). **[docs/remote-pep.md](docs/remote-pep.md) is the full guide**: setting up iya-sts, choosing `central` or `local`, every configuration member, obligations, policy-change events, operating it and troubleshooting.
 
-The PEP is optional: the `pep` extra, pinned to one iya-pep-python commit in `requirements-pep.txt` (`pip install "wsfed-caep[pep]" -r requirements-pep.txt`). PyPI refuses a git URL in a package's metadata, so the extra names the package and that file names the commit. The engine is not vendored. Without the package the library works, and a `pep` section is refused at load with how to install it. The Docker `test` stage and the demo stage install the extra from the pin.
+The PEP is optional: the `pep` extra. `pip install "wsfed-caep[pep]"` installs an `iya-pep` release from PyPI, and `-r requirements-pep.txt` pins the one this library is tested with (`iya-pep==0.1.0`). The engine is not vendored. Without the package the library works, and a `pep` section is refused at load with how to install it. The Docker `test` stage and the demo stage install the extra from the pin.
 
 ```json
 "pep": { "name": "pep-orders", "mode": "local", "assertionKey": "pep-key.pem" }
