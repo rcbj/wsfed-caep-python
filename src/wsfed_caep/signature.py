@@ -1,6 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 # SPDX-License-Identifier: MIT
-"""Enveloped XML Signature on a SAML 2.0 assertion. The signed bytes are what is read afterwards."""
+"""Enveloped XML Signature on a SAML 2.0 assertion. The signed bytes are what is read afterwards.
+
+SignatureMethod: rsa-sha256/384/512, ecdsa-sha256/384 (raw r || s; DER is also read), ml-dsa-44/65/87
+and slh-dsa-sha2-128s (pure, empty context), verified with the configured certificate's key (sigalgs).
+A Reference with no canonicalization Transform is serialized with inclusive Canonical XML 1.0, as
+XMLDSig section 4.4.3.2 says.
+"""
 
 from __future__ import annotations
 
@@ -8,11 +14,10 @@ import base64
 import hashlib
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
 from lxml import etree
 
 from wsfed_caep.errors import WsFedError
+from wsfed_caep.sigalgs import XML_SIGNATURE_METHODS, verify_xml_signature, xml_signature_name
 from wsfed_caep.xmlutil import NS, attr, child, children
 
 EXC_C14N = "http://www.w3.org/2001/10/xml-exc-c14n#"
@@ -21,11 +26,8 @@ C14N = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"
 ENVELOPED = "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
 EC_NS = "http://www.w3.org/2001/10/xml-exc-c14n#"
 
-SIGNATURE_ALGORITHMS = {
-    "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256": "sha256",
-    "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384": "sha384",
-    "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512": "sha512",
-}
+# SignatureMethod URI -> short name (rsa-sha256, ecdsa-sha384, ml-dsa-65, slh-dsa-sha2-128s, ...).
+SIGNATURE_ALGORITHMS = {uri: xml_signature_name(uri) for uri in XML_SIGNATURE_METHODS}
 DIGEST_ALGORITHMS = {
     "http://www.w3.org/2001/04/xmlenc#sha256",
     "http://www.w3.org/2001/04/xmldsig-more#sha384",
@@ -34,7 +36,6 @@ DIGEST_ALGORITHMS = {
 TRANSFORMS = {ENVELOPED, EXC_C14N, EXC_C14N_COMMENTS, C14N}
 CANONICALIZATIONS = {EXC_C14N, EXC_C14N_COMMENTS, C14N}
 
-_HASHES = {"sha256": hashes.SHA256, "sha384": hashes.SHA384, "sha512": hashes.SHA512}
 _DIGESTLIB = {"sha256": hashlib.sha256, "sha384": hashlib.sha384, "sha512": hashlib.sha512}
 
 
@@ -90,9 +91,8 @@ def verify_signed(xml: str, el: etree._Element, certs: list[x509.Certificate], w
     if c14n_alg not in CANONICALIZATIONS:
         raise WsFedError("signature", f"{what}'s signature uses the canonicalization {c14n_alg or '(none)'}, which is refused")
     sig_alg = _algorithm_of(signed_info, "SignatureMethod")
-    hash_name = SIGNATURE_ALGORITHMS.get(sig_alg)
-    if not hash_name:
-        raise WsFedError("signature", f"{what}'s signature uses {sig_alg or '(none)'}, which is refused (SHA-1 and non-RSA algorithms are not accepted)")
+    if sig_alg not in SIGNATURE_ALGORITHMS:
+        raise WsFedError("signature", f"{what}'s signature uses {sig_alg or '(none)'}, which is refused (accepted: {', '.join(SIGNATURE_ALGORITHMS.values())}; SHA-1 is not)")
     refs = children(signed_info, NS["ds"], "Reference")
     if len(refs) != 1:
         raise WsFedError("signature", f"{what}'s signature has {len(refs)} references; exactly one is accepted")
@@ -119,16 +119,10 @@ def verify_signed(xml: str, el: etree._Element, certs: list[x509.Certificate], w
 
     info_bytes = _c14n(signed_info, c14n_alg, _prefixes(child(signed_info, NS["ds"], "CanonicalizationMethod")))
     signature = _b64(child(sig_el, NS["ds"], "SignatureValue"))
-    reason = "the signature does not verify"
     for cert in certs:
-        try:
-            cert.public_key().verify(signature, info_bytes, padding.PKCS1v15(), _HASHES[hash_name]())
+        if verify_xml_signature(cert, sig_alg, info_bytes, signature):
             return ref_c14n.decode("utf-8")
-        except WsFedError:
-            raise
-        except Exception as err:
-            reason = str(err)
-    raise WsFedError("signature", f"{what}'s signature does not verify against the identity provider's certificate: {reason}")
+    raise WsFedError("signature", f"{what}'s signature does not verify against the identity provider's certificate: the signature does not verify")
 
 
 def _digest_name(algorithm: str) -> str:
@@ -136,7 +130,8 @@ def _digest_name(algorithm: str) -> str:
 
 
 def _reference_c14n(element: etree._Element, signature: etree._Element, transforms: list[etree._Element]) -> bytes:
-    algorithm = EXC_C14N
+    # With no canonicalization Transform the node-set is serialized as inclusive C14N 1.0.
+    algorithm = C14N
     prefixes: list[str] | None = None
     enveloped = False
     for transform in transforms:
