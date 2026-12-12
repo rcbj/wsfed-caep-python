@@ -39,6 +39,34 @@ The generated certificate's subject is `CN=wsfed-caep-python demo RP` (or `--cn`
 
 **Plain http (#13).** Federation metadata from a URL and every Shared Signals transmitter call (configuration, JWKS, stream and poll) use https. A plain `http://` URL is refused before any connection unless its host is loopback (`127.0.0.0/8`, `::1`, `localhost`), because metadata carries the signing keys and Shared Signals carry SETs and the bearer token. A URL with userinfo is never loopback, and a URL with whitespace or a control character is refused. The `WsFedError` keeps the fetch's code (`metadata`, `ssf`) and names the scheme and host only. There is no opt-out. The relying party's own realm and reply URL may stay http; they are never fetched.
 
+## Signature algorithms
+
+`src/wsfed_caep/sigalgs.py` verifies every signature iya-sts can put on what this library receives. The verifier picks the algorithm from its own list and the key, never from the token alone: the key's `kty` must fit, an `EC` key's `crv` must be the algorithm's curve, and an `AKP` key's `alg` must name the algorithm.
+
+Security Event Tokens are verified with these. HMAC and `none` are refused.
+
+| Family | `alg` | Key |
+|---|---|---|
+| RSA | `RS256` `RS384` `RS512` `PS256` `PS384` `PS512` (PSS salt = hash length) | `RSA`, 2048 bits or more |
+| ECDSA | `ES256` `ES384` `ES512` `ES256K`; signature `r \|\| s`, never DER | `EC` on `P-256`, `P-384`, `P-521`, `secp256k1` |
+| EdDSA | `EdDSA` (RFC 8037): the key's `crv` decides, Ed25519 or Ed448 (empty context); `Ed25519` (RFC 9864) on an Ed25519 key only | `OKP` |
+| ML-DSA (FIPS 204, RFC 9964) | `ML-DSA-44` `ML-DSA-65` `ML-DSA-87`, pure, empty context | `AKP` |
+| SLH-DSA (FIPS 205) | `SLH-DSA-SHA2-128s` `SLH-DSA-SHAKE-128s`, pure, empty context | `AKP` |
+| Composite ML-DSA (draft-ietf-jose-pq-composite-sigs-07 and -03) | `ML-DSA-44-ES256` `ML-DSA-65-ES256` `ML-DSA-65-ES384` `ML-DSA-87-ES384` `ML-DSA-44-Ed25519` `ML-DSA-65-Ed25519` `ML-DSA-87-Ed448`; both halves must verify; the -07 (`0x04` point, DER) and -03 (`x \|\| y`, `r \|\| s`) ECDSA encodings are both read | `AKP` |
+
+XML signatures (the assertion inside a WS-Federation token) are checked with the identity provider certificate from the configuration or metadata, never the certificate in `KeyInfo`:
+
+| SignatureMethod | Certificate key | SignatureValue |
+|---|---|---|
+| `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256`, `#rsa-sha384`, `#rsa-sha512` | RSA, 2048 bits or more | PKCS#1 v1.5 |
+| `http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256`, `#ecdsa-sha384` | EC P-256, P-384 or P-521 | raw `r \|\| s` (DER is also read) |
+| `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44`, `#ml-dsa-65`, `#ml-dsa-87` | ML-DSA (RFC 9881) | pure, empty context |
+| `http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128s` | SLH-DSA-SHA2-128s (RFC 9909) | pure, empty context |
+
+The post-quantum URIs come from draft-eastlake-rfc9231bis-xmlsec-uris-11 and may change. SHA-1 is refused. A Reference that lists no canonicalization Transform (iya-sts's ECDSA signatures list only `enveloped-signature`) is canonicalized with inclusive Canonical XML 1.0, as XMLDSig says.
+
+ML-DSA, ECDSA, EdDSA and RSA are the `cryptography` package's (47 or later has ML-DSA with a context string). SLH-DSA is [`pqcrypto`](https://pypi.org/project/pqcrypto/) (Apache-2.0), because `cryptography` has no SLH-DSA. `tests/test_signature_algorithms.py` runs every vector in `tests/fixtures/sig-interop` (made by iya-sts's signer) through the library's public verification path and fails if a listed algorithm has no passing vector.
+
 ## Embedded PEP
 
 Ask iya-sts's authorization policy whether a signed-in person may act on a resource, through the embedded Remote PEP (the shared [`iya-pep`](https://github.com/rcbj/iya-pep-python) package; iya-sts [#1206](https://github.com/rcbj/iya-sts/issues/1206)). **[docs/remote-pep.md](docs/remote-pep.md) is the full guide**: setting up iya-sts, choosing `central` or `local`, every configuration member, obligations, policy-change events, operating it and troubleshooting.

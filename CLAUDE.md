@@ -11,7 +11,9 @@ Python port of the server-side WS-Federation relying party. Import `wsfed_caep`.
 
 `RelyingParty.from_file("wsfed.json")`, then `login(relay_state=...)` and `handle_reply({"method", "url", "body"}, request_id)`. JSON keys are the Node keys. Methods are snake_case: `from_file`, `login`, `handle_reply`, `resolve_config`, `read_config_file`.
 
-The party accepts SAML 2.0 assertions with bearer confirmation `urn:oasis:names:tc:SAML:2.0:cm:bearer`. It reads IdP metadata, writes RP metadata, verifies XML signatures (rsa-sha256 is `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256`), decrypts encrypted elements, and caches assertion ids. Status success is `urn:oasis:names:tc:SAML:2.0:status:Success`. The default subject attribute is `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier`. `wsfed-caep generate-keys` writes a self-signed RSA key pair.
+The party accepts SAML 2.0 assertions with bearer confirmation `urn:oasis:names:tc:SAML:2.0:cm:bearer`. It reads IdP metadata, writes RP metadata, verifies XML signatures (rsa-sha256/384/512, ecdsa-sha256/384, ml-dsa-44/65/87, slh-dsa-sha2-128s; rsa-sha256 is `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256`), decrypts encrypted elements, and caches assertion ids. Status success is `urn:oasis:names:tc:SAML:2.0:status:Success`. The default subject attribute is `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier`. `wsfed-caep generate-keys` writes a self-signed RSA key pair.
+
+`sigalgs.py` verifies every signature iya-sts can send: Security Event Tokens (RS/PS/ES 256/384/512, ES256K, EdDSA on Ed25519 and Ed448, Ed25519, ML-DSA-44/65/87, SLH-DSA-SHA2/SHAKE-128s, the seven composite ML-DSA algorithms) and XML signatures (rsa-sha256/384/512, ecdsa-sha256/384 with raw r||s, ml-dsa-44/65/87 and slh-dsa-sha2-128s, by the configured certificate; a Reference with no c14n Transform is canonicalized inclusively). SLH-DSA comes from `pqcrypto`, the rest from `cryptography` 47 or later. `tests/test_signature_algorithms.py` runs the iya-sts interop vectors in `tests/fixtures/sig-interop`.
 
 ## Embedded PEP
 
