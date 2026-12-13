@@ -41,6 +41,8 @@ The generated certificate's subject is `CN=wsfed-caep-python demo RP` (or `--cn`
 
 ## Signature algorithms
 
+### Verified
+
 `src/wsfed_caep/sigalgs.py` verifies every signature iya-sts can put on what this library receives: the Security Event Tokens on the signal stream (`ssf/jws.py`, `verify_compact_jws`) and the XML Signature on the SAML 2.0 assertion carried in a WS-Federation token (`signature.py`, `verify_signed`). The algorithm is taken from the library's own list and must fit the key; it is never taken from the token alone.
 
 | Algorithm | Kind | Verified on | Notes |
@@ -87,6 +89,33 @@ The generated certificate's subject is `CN=wsfed-caep-python demo RP` (or `--cn`
 - **rcbj/iya-sts#2692.** iya-sts's ECDSA XML signatures list only the `enveloped-signature` Transform and omit exclusive c14n. In WS-Federation the assertion is always nested inside the RSTR, so until #2692 is fixed an ECDSA-signed assertion from iya-sts fails its digest here. This library follows XML Signature and does not work around it; use an RSA or post-quantum signing key for a WS-Federation realm.
 - **Runtime.** Python 3.11 or later (the Docker images use 3.15). RSA, ECDSA, EdDSA and ML-DSA are `cryptography` 47 or later (Apache-2.0 or BSD-3-Clause; 47 has ML-DSA). SLH-DSA is `pqcrypto` 1.0.0 or later (Apache-2.0), because `cryptography` has no SLH-DSA. XML is `lxml` 5 or later (BSD-3-Clause).
 - **Interop.** `tests/test_signature_algorithms.py` runs every vector in `tests/fixtures/sig-interop` (made by iya-sts's signer) through `verify_compact_jws` and `verify_signed`: every valid one verifies and every altered one is refused. `test_every_listed_jws_algorithm_has_a_passing_case` and `test_every_listed_xml_method_has_a_passing_vector` fail if an allowed algorithm has nothing that verifies.
+
+### Signed by the library
+
+This library signs no protocol message. The `wsignin1.0` sign-in request (`RelyingParty.login`) and the `wsignout1.0` sign-out URL (`RelyingParty.logout`) are plain query strings, as WS-Federation passive requests are, and the relying-party metadata (`metadata.write_rp_metadata`) is not signed. The only signatures it makes are these:
+
+| What is signed | Algorithms offered | Default | Key types / sizes | How it is chosen (config option) |
+|---|---|---|---|---|
+| The self-signed certificate written by `wsfed-caep generate-keys` (`x509util.create_self_signed_key_pair`) | `sha256WithRSAEncryption` (RSA PKCS#1 v1.5, SHA-256) | — | A new RSA key, 3072 bits | CLI only; key usage `digitalSignature` and `keyEncipherment`, not a CA |
+| The TLS client handshake to the Shared Signals transmitter (mutual TLS) | Whatever Python's `ssl` (OpenSSL) negotiates for the key | — | `ssf.clientKey` (any key OpenSSL accepts; the demo's is EC P-256), or else the relying party's RSA `privateKey` | `ssf.clientCertificate` and `ssf.clientKey`; else `privateKey` and `certificate` (`ResolvedConfig.ssf_tls_client`) |
+
+At configuration time `config.client_identity_problem` signs a fixed test string (RSA PKCS#1 v1.5 SHA-256, or ECDSA SHA-256) only to check that the key matches its certificate; nothing is sent. The optional embedded PEP (`pep` section, the `iya-pep` package) signs its own assertion and DPoP proofs with `pep.assertionKey`; that is `iya-pep`'s signing, and this library only refuses a PEP key that is its `privateKey`.
+
+## Encryption algorithms
+
+The library decrypts; it encrypts nothing. Decryption is `src/wsfed_caep/encryption.py` (`decrypt_element`, `_unwrap_key`), with the relying party's `privateKey`, which must be an RSA key matching `certificate` (no minimum size is enforced on it; `generate-keys` makes 3072 bits).
+
+| What | Key management (key transport) | Content encryption | Refused | Config |
+|---|---|---|---|---|
+| The token in the RSTR as `saml:EncryptedAssertion`, or a bare `xenc:EncryptedData` (`token.py`) | `http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p` and `http://www.w3.org/2009/xmlenc11#rsa-oaep`, RSA-OAEP with the OAEP `ds:DigestMethod` `http://www.w3.org/2000/09/xmldsig#sha1` (the default when absent), `http://www.w3.org/2001/04/xmlenc#sha256`, `http://www.w3.org/2001/04/xmldsig-more#sha384` or `http://www.w3.org/2001/04/xmlenc#sha512`. For `xmlenc11#rsa-oaep` the `xenc11:MGF` is `http://www.w3.org/2009/xmlenc11#mgf1sha1` (default), `#mgf1sha256`, `#mgf1sha384` or `#mgf1sha512`; `rsa-oaep-mgf1p` always uses MGF1-SHA-1. The OAEP digest and the MGF1 hash must be the same. No OAEP label. The first `xenc:EncryptedKey` inside the element is used | `http://www.w3.org/2009/xmlenc11#aes128-gcm`, `#aes192-gcm`, `#aes256-gcm` (12-byte IV, 16-byte tag); `http://www.w3.org/2001/04/xmlenc#aes128-cbc`, `#aes192-cbc`, `#aes256-cbc` (16-byte IV, XML Encryption padding). The unwrapped key must be the cipher's length | RSA PKCS#1 v1.5 (`http://www.w3.org/2001/04/xmlenc#rsa-1_5`) and every other key transport; key agreement (ECDH-ES, DH) and AES key wrap (`kw-aes*`); an OAEP digest whose MGF1 hash differs (so `rsa-oaep-mgf1p` with a SHA-256 digest, and `xmlenc11#rsa-oaep` with a SHA-256 digest but no matching `MGF`, are refused); 3DES and every other content algorithm; an `EncryptedKey` reached only by `RetrievalMethod` or held elsewhere | `privateKey` and `certificate`. `wantAssertionsEncrypted` (default `false`) refuses an unencrypted assertion; an encrypted one is decrypted whenever a key is configured |
+| `saml:EncryptedID` in the assertion's `Subject` (`token.py`) | As above | As above | As above | As above |
+| `saml:EncryptedAttribute` in an `AttributeStatement` (`token.py`) | As above | As above | As above | As above |
+
+**Encryption key in metadata.** When `certificate` is set, `write_rp_metadata` publishes it in a `md:KeyDescriptor use="encryption"` with `md:EncryptionMethod` `http://www.w3.org/2009/xmlenc11#aes256-gcm`, `http://www.w3.org/2009/xmlenc11#aes128-gcm`, `http://www.w3.org/2009/xmlenc11#rsa-oaep` and `http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p`, in that order. AES-CBC is accepted on receipt but not advertised.
+
+TLS (to the metadata URL and the Shared Signals transmitter) is the platform's: Python's `ssl` module over OpenSSL.
+
+**Other cryptography:** the sign-in request id carried in `wctx` is 20 random bytes (`secrets.token_hex(20)`, `RelyingParty.login`); the replay cache keys assertions by their `ID` (`replay.py`); the generated certificate's subject key identifier is SHA-1 of the public key (RFC 5280 method 1, an identifier, not a signature).
 
 ## Embedded PEP
 
