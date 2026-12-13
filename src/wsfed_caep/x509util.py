@@ -163,3 +163,70 @@ def _b64_lines(data: bytes) -> str:
 
     raw = base64.b64encode(data).decode("ascii")
     return "\n".join(raw[i : i + 64] for i in range(0, len(raw), 64))
+
+
+KEY_ALGS = ("rsa", "ec-p256", "ec-p384", "ec-p521", "ml-kem-512", "ml-kem-768", "ml-kem-1024")
+_MLKEM_OIDS = {"ml-kem-512": "2.16.840.1.101.3.4.4.1", "ml-kem-768": "2.16.840.1.101.3.4.4.2",
+               "ml-kem-1024": "2.16.840.1.101.3.4.4.3"}
+_ECDSA_SHA = {"ec-p256": ("1.2.840.10045.4.3.2", hashes.SHA256), "ec-p384": ("1.2.840.10045.4.3.3", hashes.SHA384),
+              "ec-p521": ("1.2.840.10045.4.3.4", hashes.SHA512)}
+
+
+def create_key_pair(alg: str, common_name: str, days: int = 1095, bits: int = 3072,
+                    unit: str = "", uri: str = "") -> KeyPair:
+    """A decryption key of ``alg`` (KEY_ALGS) and a certificate for it.
+
+    RSA: create_self_signed_key_pair. EC: self-signed with ECDSA, keyUsage digitalSignature and
+    keyAgreement (ECDH-ES). ML-KEM (RFC 9935): a KEM key cannot sign, so a one-off ML-DSA-65 key
+    named ``CN=<common_name> issuer`` signs the certificate (keyUsage keyEncipherment) and is
+    discarded; the certificate is a public-key container. The private key is PKCS#8 with the
+    64-octet seed (seed-only form).
+    """
+    from cryptography.hazmat.primitives.asymmetric import ec, mldsa
+
+    from wsfed_caep.pqkem import MlKemKey
+
+    if alg == "rsa":
+        return create_self_signed_key_pair(common_name, days, bits, unit, uri)
+    if alg not in KEY_ALGS:
+        raise ValueError(f"the key algorithm must be one of {', '.join(KEY_ALGS)}")
+    common_name = _clip(common_name)
+    unit = _clip(unit or "")
+    subject = _name(common_name, unit)
+    if alg.startswith("ec-"):
+        curve = {"ec-p256": ec.SECP256R1, "ec-p384": ec.SECP384R1, "ec-p521": ec.SECP521R1}[alg]()
+        key = ec.generate_private_key(curve)
+        spki = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        oid, digest = _ECDSA_SHA[alg]
+        sig_alg = _seq(_oid(oid))
+        issuer = subject
+        usage = bytes([0x03, 0x88])  # digitalSignature, keyAgreement
+        sign = lambda tbs: key.sign(tbs, ec.ECDSA(digest()))  # noqa: E731
+        private_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()).decode()
+    else:
+        seed = os.urandom(64)
+        raw = MlKemKey(alg.upper(), seed).public
+        spki = _seq(_seq(_oid(_MLKEM_OIDS[alg])), _tlv(0x03, bytes([0]) + raw))
+        issuer_key = mldsa.MLDSA65PrivateKey.generate()
+        sig_alg = _seq(_oid("2.16.840.1.101.3.4.3.18"))
+        issuer = _name(_clip(common_name[:57] + " issuer"), unit)
+        usage = bytes([0x05, 0x20])  # keyEncipherment
+        sign = issuer_key.sign
+        private = _seq(_tlv(0x02, bytes([0])), _seq(_oid(_MLKEM_OIDS[alg])), _tlv(0x04, _tlv(0x80, seed)))
+        private_pem = f"-----BEGIN PRIVATE KEY-----\n{_b64_lines(private)}\n-----END PRIVATE KEY-----\n"
+    serial = bytearray(os.urandom(16))
+    serial[0] = (serial[0] & 0x7F) or 1
+    not_before = datetime.now(timezone.utc) - timedelta(seconds=60)
+    key_id = hashlib.sha1(_subject_public_key_bits(spki)).digest()
+    extensions = _tlv(0xA3, _seq(
+        _seq(_oid("2.5.29.14"), _tlv(0x04, _tlv(0x04, key_id))),
+        _seq(_oid("2.5.29.19"), _tlv(0x01, bytes([0xFF])), _tlv(0x04, _seq())),
+        _seq(_oid("2.5.29.15"), _tlv(0x01, bytes([0xFF])), _tlv(0x04, _tlv(0x03, usage))),
+        *([_seq(_oid("2.5.29.17"), _tlv(0x04, _seq(_tlv(0x86, uri.encode("ascii")))))] if uri else []),
+    ))
+    tbs = _seq(_tlv(0xA0, _tlv(0x02, bytes([0x02]))), _tlv(0x02, bytes(serial)), sig_alg, issuer,
+               _seq(_time(not_before), _time(not_before + timedelta(days=days))), subject, spki, extensions)
+    der = _seq(tbs, sig_alg, _tlv(0x03, bytes([0]) + sign(tbs)))
+    certificate_pem = f"-----BEGIN CERTIFICATE-----\n{_b64_lines(der)}\n-----END CERTIFICATE-----\n"
+    return KeyPair(private_pem, certificate_pem, x509.load_pem_x509_certificate(certificate_pem.encode()))

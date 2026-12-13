@@ -201,6 +201,7 @@ def build(config, issuer: str | None):
             "config",
             "the PEP key's thumbprint could not be computed, so it cannot be compared with the relying party's keys",
         )
+    # An ML-KEM privateKey (no private_key) is a KEM key and cannot be the PEP's signing key.
     private = getattr(config, "private_key", None)
     if private is not None:
         if rsa_thumbprint(private) == theirs:
@@ -477,15 +478,24 @@ def rsa_thumbprint(key) -> str:
     compared.
     """
     problem = "the thumbprint of the relying party's privateKey could not be computed, so it cannot be compared with pep.assertionKey"
-    if not isinstance(key, rsa.RSAPrivateKey):
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    curves = {"secp256r1": "P-256", "secp384r1": "P-384", "secp521r1": "P-521"}
+    if isinstance(key, ec.EllipticCurvePrivateKey) and key.curve.name in curves:
+        size = (key.curve.key_size + 7) // 8
+        point = key.public_key().public_numbers()
+        jwk = {"kty": "EC", "crv": curves[key.curve.name],
+               "x": _b64url(point.x.to_bytes(size, "big")), "y": _b64url(point.y.to_bytes(size, "big"))}
+    elif not isinstance(key, rsa.RSAPrivateKey):
         raise WsFedError("config", problem)
     try:
-        numbers = key.public_key().public_numbers()
-        jwk = {
-            "kty": "RSA",
-            "n": _b64url(numbers.n.to_bytes((numbers.n.bit_length() + 7) // 8, "big")),
-            "e": _b64url(numbers.e.to_bytes((numbers.e.bit_length() + 7) // 8, "big")),
-        }
+        if isinstance(key, rsa.RSAPrivateKey):
+            numbers = key.public_key().public_numbers()
+            jwk = {
+                "kty": "RSA",
+                "n": _b64url(numbers.n.to_bytes((numbers.n.bit_length() + 7) // 8, "big")),
+                "e": _b64url(numbers.e.to_bytes((numbers.e.bit_length() + 7) // 8, "big")),
+            }
         thumbprint = _package_thumbprint("jwk_thumbprint")(jwk)
     except WsFedError:
         raise

@@ -132,7 +132,7 @@ def validate_token(wresult: str, ctx: dict) -> WsFedLogin:
         if not ctx.get("decryption_key"):
             raise WsFedError("decryption", "the assertion is encrypted, and this relying party has no privateKey to decrypt it with")
         encrypted = True
-        assertion_xml = decrypt_element(token, ctx["decryption_key"])
+        assertion_xml = decrypt_element(token, ctx["decryption_key"], ctx.get("allow_cbc", False))
         assertion_root = parse_xml(assertion_xml, "the decrypted assertion")
         assert_unique_ids(assertion_root)
         assertion = assertion_root
@@ -174,7 +174,7 @@ def validate_token(wresult: str, ctx: dict) -> WsFedLogin:
     if name_id_el is None and encrypted_id is not None:
         if not ctx.get("decryption_key"):
             raise WsFedError("decryption", "the NameID is encrypted, and this relying party has no privateKey to decrypt it with")
-        name_id_el = parse_xml(decrypt_element(encrypted_id, ctx["decryption_key"]), "the decrypted NameID")
+        name_id_el = parse_xml(decrypt_element(encrypted_id, ctx["decryption_key"], ctx.get("allow_cbc", False)), "the decrypted NameID")
         if not is_el(name_id_el, NS["saml"], "NameID"):
             _invalid("the EncryptedID does not hold a NameID")
     if name_id_el is None or not text(name_id_el):
@@ -243,7 +243,7 @@ def validate_token(wresult: str, ctx: dict) -> WsFedLogin:
         for encrypted_attr in children(statement, NS["saml"], "EncryptedAttribute"):
             if not ctx.get("decryption_key"):
                 raise WsFedError("decryption", "an attribute is encrypted, and this relying party has no privateKey to decrypt it with")
-            element = parse_xml(decrypt_element(encrypted_attr, ctx["decryption_key"]), "the decrypted attribute")
+            element = parse_xml(decrypt_element(encrypted_attr, ctx["decryption_key"], ctx.get("allow_cbc", False)), "the decrypted attribute")
             if not is_el(element, NS["saml"], "Attribute"):
                 _invalid("an EncryptedAttribute does not hold an Attribute")
             decrypted.append(element)

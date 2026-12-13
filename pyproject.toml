@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 authors = [{ name = "Iya CyberSecurity Solutions, LLC" }]
 keywords = ["ws-federation", "wsfed", "saml2", "caep", "risc", "shared-signals"]
 dependencies = [
-  "cryptography>=47",
+  "cryptography>=50",
   "pqcrypto>=1.0.0",
   "lxml>=5",
 ]

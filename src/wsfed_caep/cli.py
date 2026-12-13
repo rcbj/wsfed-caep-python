@@ -11,12 +11,13 @@ from pathlib import Path
 
 from wsfed_caep.config import resolve_config
 from wsfed_caep.relying_party import RelyingParty
-from wsfed_caep.x509util import create_self_signed_key_pair
+from wsfed_caep.x509util import KEY_ALGS, create_key_pair
 
 USAGE = """Usage:
-  wsfed-caep generate-keys --config <wsfed.json> [--realm <url>] [--cn <name>] [--days <n>] [--bits <n>] [--force]
-  wsfed-caep generate-keys --key <file> --cert <file> [--realm <url>] [--cn <name>] [--days <n>] [--bits <n>] [--force]
-      A new RSA key and a self-signed certificate, written where the configuration's privateKey and
+  wsfed-caep generate-keys --config <wsfed.json> [--alg <alg>] [--realm <url>] [--cn <name>] [--days <n>] [--bits <n>] [--force]
+  wsfed-caep generate-keys --key <file> --cert <file> [--alg <alg>] [--realm <url>] [--cn <name>] [--days <n>] [--bits <n>] [--force]
+      A new key and a certificate for it (--alg rsa, the default, with --bits; ec-p256, ec-p384,
+      ec-p521; ml-kem-512, ml-kem-768, ml-kem-1024, whose certificate a one-off ML-DSA-65 key signs), written where the configuration's privateKey and
       certificate point (or to --key and --cert). Refuses to replace existing files without --force.
       The key decrypts encrypted assertions and can authenticate the Shared Signals receiver (mutual
       TLS); WS-Federation itself signs nothing. The subject is CN=wsfed-caep-python demo RP (or
@@ -108,7 +109,10 @@ def main(argv: list[str] | None = None, out=None) -> None:
             raise SystemExit("--days must be a positive whole number")
         if bits is not None and bits not in (2048, 3072, 4096):
             raise SystemExit("--bits must be 2048, 3072 or 4096")
-        pair = create_self_signed_key_pair(common_name, days=days or 1095, bits=bits or 3072, unit=realm, uri=realm)
+        alg = args.get("alg") if isinstance(args.get("alg"), str) else "rsa"
+        if alg not in KEY_ALGS:
+            raise SystemExit(f"--alg must be one of {', '.join(KEY_ALGS)}")
+        pair = create_key_pair(alg, common_name, days=days or 1095, bits=bits or 3072, unit=realm, uri=realm)
         Path(key).parent.mkdir(parents=True, exist_ok=True)
         Path(cert).parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -118,7 +122,7 @@ def main(argv: list[str] | None = None, out=None) -> None:
             os.close(fd)
         Path(cert).write_text(pair.certificate_pem, encoding="utf-8")
         os.chmod(cert, 0o644)
-        out(f"Wrote the private key  {key} (mode 600)\n")
+        out(f"Wrote the private key  {key} (mode 600, {alg})\n")
         out(f"Wrote the certificate  {cert}\n")
         out(f"  subject   {pair.certificate.subject.rfc4514_string()}\n")
         if realm:

@@ -282,13 +282,17 @@ def test_replay():
 
 
 def test_decrypts_encrypted_assertions():
-    rp = RelyingParty.create(config())
+    rp = RelyingParty.create(config({"allowCbcEncryption": True}))
     for cipher in ("aes-256-gcm", "aes-128-cbc"):
         who = post(rp, wresult(token=encrypt(signed_assertion()["xml"], cipher)), "_r")
         assert who.name_id == "alice-1234"
         assert who.encrypted is True
     who = post(rp, wresult(token=encrypt(signed_assertion()["xml"], "aes-256-gcm", "oaep256", None)), "_r")
     assert who.encrypted is True
+    # AES-CBC is unauthenticated: refused unless allowCbcEncryption is on.
+    strict = RelyingParty.create(config())
+    rejects(lambda: post(strict, wresult(token=encrypt(signed_assertion()["xml"], "aes-128-cbc")), "_r"),
+            "decryption", "refused unless allowCbcEncryption is on")
 
 
 def test_want_assertions_encrypted_and_tampered_ciphertext():
