@@ -14,6 +14,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
+from wsfed_caep.deckeys import load_decryption_key
 from wsfed_caep.errors import WsFedError
 
 
@@ -202,19 +203,21 @@ def resolve_config(config: dict, base_dir: str | None = None) -> ResolvedConfig:
         raise WsFedError("config", "privateKey and certificate go together: give both or neither")
     if has_key and has_cert:
         try:
-            private_key = serialization.load_pem_private_key(_material(config["privateKey"], base, "privateKey").encode(), password=None)
+            key_pem = _material(config["privateKey"], base, "privateKey")
             certificate = x509.load_pem_x509_certificate(_material(config["certificate"], base, "certificate").encode())
         except WsFedError:
             raise
         except Exception as err:
             raise WsFedError("config", f"the private key or certificate cannot be read: {err}", err) from err
-        if not isinstance(private_key, rsa.RSAPrivateKey):
-            raise WsFedError("config", f"the private key is {type(private_key).__name__}; an RSA key is required")
-        if certificate.public_key().public_numbers() != private_key.public_key().public_numbers():
-            raise WsFedError("config", "the certificate is not for the private key")
-        out.private_key = private_key
+        decryption_key = load_decryption_key(key_pem, certificate)
+        out.decryption_key = decryption_key
+        # RSA and EC keys also serve as the receiver's TLS client key; an ML-KEM key cannot.
+        out.private_key = decryption_key.key if decryption_key.tls_capable else None
         out.certificate = certificate
-    elif out.want_assertions_encrypted:
+    else:
+        out.decryption_key = None
+    out.allow_cbc_encryption = _flag(config.get("allowCbcEncryption") if "allowCbcEncryption" in config else None, False, "allowCbcEncryption")
+    if not has_key and out.want_assertions_encrypted:
         raise WsFedError("config", "wantAssertionsEncrypted needs privateKey and certificate: the assertion is encrypted to them")
     if config.get("idpCa"):
         out.idp_ca = _material(config["idpCa"], base, "idpCa")

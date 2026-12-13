@@ -26,12 +26,20 @@ from wsfed_caep.xmlutil import (
     xsi_type,
 )
 
+# The EncryptionMethod list for an RSA key with CBC refused: what this library decrypts.
 ENCRYPTION_METHODS = [
     "http://www.w3.org/2009/xmlenc11#aes256-gcm",
+    "http://www.w3.org/2009/xmlenc11#aes192-gcm",
     "http://www.w3.org/2009/xmlenc11#aes128-gcm",
     "http://www.w3.org/2009/xmlenc11#rsa-oaep",
     "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p",
 ]
+
+
+def encryption_methods(kind: str, allow_cbc: bool = False) -> list[str]:
+    """Exactly what decrypt_element accepts for a key of ``kind``."""
+    from wsfed_caep.encryption import content_methods, key_transport_methods
+    return content_methods(allow_cbc) + key_transport_methods(kind)
 
 
 class IdpMetadata:
@@ -124,11 +132,16 @@ def read_idp_metadata(xml: str, entity_id: str | None = None) -> IdpMetadata:
     return IdpMetadata(identifier, endpoint, offered, signing)
 
 
-def write_rp_metadata(realm: str, reply_url: str, certificate: x509.Certificate | None = None) -> str:
+def write_rp_metadata(realm: str, reply_url: str, certificate: x509.Certificate | None = None,
+                      decryption_key=None, allow_cbc: bool = False) -> str:
+    """The relying party's metadata. The encryption KeyDescriptor carries ``certificate`` with exactly
+    the EncryptionMethods accepted for the key's type (RSA when ``decryption_key`` is not given). An
+    EC key is not published: iya-sts refuses metadata with an EC encryption key (rcbj/iya-sts#2710)."""
     key = ""
-    if certificate is not None:
+    kind = decryption_key.kind if decryption_key is not None else "rsa"
+    if certificate is not None and kind != "ec":
         body = pem_body(certificate.public_bytes(serialization.Encoding.PEM).decode())
-        methods = "".join(f'\n      <md:EncryptionMethod Algorithm="{method}"/>' for method in ENCRYPTION_METHODS)
+        methods = "".join(f'\n      <md:EncryptionMethod Algorithm="{method}"/>' for method in encryption_methods(kind, allow_cbc))
         key = (
             '    <md:KeyDescriptor use="encryption">\n'
             f"      <ds:KeyInfo><ds:X509Data><ds:X509Certificate>{body}</ds:X509Certificate></ds:X509Data></ds:KeyInfo>{methods}\n"
