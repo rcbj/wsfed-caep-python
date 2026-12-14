@@ -128,7 +128,8 @@ class RelyingParty:
         return self._idp
 
     def metadata(self) -> str:
-        return write_rp_metadata(self.config.realm, self.config.reply_url, getattr(self.config, "certificate", None))
+        return write_rp_metadata(self.config.realm, self.config.reply_url, getattr(self.config, "certificate", None),
+                                 getattr(self.config, "decryption_key", None), getattr(self.config, "allow_cbc_encryption", False))
 
     def login(self, relay_state: str | None = None, force_authn: bool = False, freshness: int | None = None,
               authentication_method: str | None = None, home_realm: str | None = None, params: dict | None = None) -> LoginRequest:
@@ -199,7 +200,8 @@ class RelyingParty:
             "reply_url": self.config.reply_url,
             "idp_entity_id": idp.entity_id,
             "idp_certificates": idp.signing_certificates,
-            "decryption_key": getattr(self.config, "private_key", None),
+            "decryption_key": getattr(self.config, "decryption_key", None),
+            "allow_cbc": getattr(self.config, "allow_cbc_encryption", False),
             "clock_skew_ms": self.config.clock_skew_ms,
             "want_assertions_encrypted": self.config.want_assertions_encrypted,
             "replay_cache": self._replay_cache,
