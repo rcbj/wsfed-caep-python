@@ -383,13 +383,13 @@ class App:
         self.secure = "; Secure" if reply.scheme == "https" else ""
 
     def _pending(self, value: str, age: int) -> str:
-        return f"wsfed_pending={value}; Path={self.reply_path}; HttpOnly; SameSite=None{self.secure or '; Secure'}; Max-Age={age}"
+        return f"wsfed_caep_python_pending={value}; Path={self.reply_path}; HttpOnly; SameSite=None{self.secure or '; Secure'}; Max-Age={age}"
 
     def __call__(self, method: str, target: str, headers: dict, body: bytes):
         url = urlsplit(target)
         path = url.path or "/"
         cookies = _cookies(headers.get("cookie"))
-        sid = _unsign(self.secret, cookies.get("sid"))
+        sid = _unsign(self.secret, cookies.get("wsfed_caep_python_sid"))
         method = method.upper()
 
         if path == "/healthz" and method == "GET":
@@ -408,13 +408,13 @@ class App:
                 self.sessions.pop(sid, None)
                 if self.receiver:
                     self.receiver.untrack(sid)
-            return 200, [("content-type", "image/gif"), ("set-cookie", f"sid=; Path=/; HttpOnly; Max-Age=0{self.secure}")], _GIF
+            return 200, [("content-type", "image/gif"), ("set-cookie", f"wsfed_caep_python_sid=; Path=/; HttpOnly; Max-Age=0{self.secure}")], _GIF
 
         if path == self.reply_path and method == "POST":
             try:
                 who = self.rp.handle_reply(
                     {"method": "POST", "url": target, "body": body.decode("utf-8")},
-                    _unsign(self.secret, cookies.get("wsfed_pending")),
+                    _unsign(self.secret, cookies.get("wsfed_caep_python_pending")),
                 )
             except Exception:
                 return 400, [("content-type", "text/plain")], b"Sign-in failed."
@@ -427,7 +427,7 @@ class App:
             headers_out = [
                 ("location", nxt),
                 ("set-cookie", self._pending("", 0)),
-                ("set-cookie", f"sid={_sign(self.secret, session_id)}; Path=/; HttpOnly; SameSite=Lax{self.secure}"),
+                ("set-cookie", f"wsfed_caep_python_sid={_sign(self.secret, session_id)}; Path=/; HttpOnly; SameSite=Lax{self.secure}"),
             ]
             return 303, headers_out, b""
 
@@ -437,7 +437,7 @@ class App:
                 if self.receiver:
                     self.receiver.untrack(sid)
             origin = f"{urlsplit(self.rp.config.reply_url).scheme}://{urlsplit(self.rp.config.reply_url).netloc}/"
-            return 303, [("location", self.rp.logout(reply=origin)), ("set-cookie", f"sid=; Path=/; HttpOnly; Max-Age=0{self.secure}")], b""
+            return 303, [("location", self.rp.logout(reply=origin)), ("set-cookie", f"wsfed_caep_python_sid=; Path=/; HttpOnly; Max-Age=0{self.secure}")], b""
 
         if path == "/FederationMetadata/2007-06/FederationMetadata.xml" and method == "GET":
             xml = self.rp.metadata().encode()
