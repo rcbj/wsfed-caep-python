@@ -487,8 +487,8 @@ def test_demo_flow_matches_the_policy(tmp_path):
             )
             app.sessions[user] = login
             receiver.track(user, login)
-        allowed = "sid=" + _sign(app.secret, _ALLOWED)
-        denied = "sid=" + _sign(app.secret, _DENIED)
+        allowed = "wsfed_caep_python_sid=" + _sign(app.secret, _ALLOWED)
+        denied = "wsfed_caep_python_sid=" + _sign(app.secret, _DENIED)
         for path in ("/attribute-protected", "/orders/42"):
             status, body, _location = _call(app, "GET", path)
             _require(status, body, 401, ["<h1>Sign in</h1>", "Sign in to continue."])

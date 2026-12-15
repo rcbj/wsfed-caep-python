@@ -83,18 +83,18 @@ def test_sign_in_cleanup_and_logout(base):
     assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == PASSIVE
     params = dict(parse_qsl(parsed.query))
     assert params["wa"] == "wsignin1.0"
-    pending = _cookies(login)["wsfed_pending"]
+    pending = _cookies(login)["wsfed_caep_python_pending"]
     body = __import__("urllib.parse").parse.urlencode({
         "wa": "wsignin1.0",
         "wresult": wresult(token=signed_assertion()["xml"]),
         "wctx": params["wctx"],
     }).encode()
-    conn.request("POST", "/wsfed", body=body, headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"wsfed_pending={pending}"})
+    conn.request("POST", "/wsfed", body=body, headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"wsfed_caep_python_pending={pending}"})
     reply = conn.getresponse()
     assert reply.status == 303, reply.read()
-    sid = _cookies(reply)["sid"]
+    sid = _cookies(reply)["wsfed_caep_python_sid"]
     reply.read()
-    conn.request("GET", "/", headers={"cookie": f"sid={sid}"})
+    conn.request("GET", "/", headers={"cookie": f"wsfed_caep_python_sid={sid}"})
     home = conn.getresponse().read().decode()
     assert "Signed in as <strong>alice-1234</strong>" in home
     assert IDP_ENTITY in home
@@ -104,11 +104,11 @@ def test_sign_in_cleanup_and_logout(base):
     assert ">Policy enforcement</a>" in home
     assert 'id="signal-count"' in home
     assert 'data-tab="identity"' in home
-    conn.request("GET", "/wsfed?wa=wsignoutcleanup1.0", headers={"cookie": f"sid={sid}"})
+    conn.request("GET", "/wsfed?wa=wsignoutcleanup1.0", headers={"cookie": f"wsfed_caep_python_sid={sid}"})
     cleanup = conn.getresponse()
     assert cleanup.getheader("content-type") == "image/gif"
     cleanup.read()
-    conn.request("GET", "/", headers={"cookie": f"sid={sid}"})
+    conn.request("GET", "/", headers={"cookie": f"wsfed_caep_python_sid={sid}"})
     assert "Sign in with WS-Federation" in conn.getresponse().read().decode()
     conn.request("POST", "/logout")
     out = conn.getresponse()
@@ -125,17 +125,17 @@ def _sign_in(conn) -> str:
     login = conn.getresponse()
     login.read()
     params = dict(parse_qsl(urlsplit(login.getheader("location")).query))
-    pending = _cookies(login)["wsfed_pending"]
+    pending = _cookies(login)["wsfed_caep_python_pending"]
     body = __import__("urllib.parse").parse.urlencode({
         "wa": "wsignin1.0",
         "wresult": wresult(token=signed_assertion()["xml"]),
         "wctx": params["wctx"],
     }).encode()
-    conn.request("POST", "/wsfed", body=body, headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"wsfed_pending={pending}"})
+    conn.request("POST", "/wsfed", body=body, headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"wsfed_caep_python_pending={pending}"})
     reply = conn.getresponse()
     reply.read()
     assert reply.status == 303
-    return _cookies(reply)["sid"]
+    return _cookies(reply)["wsfed_caep_python_sid"]
 
 
 def test_pep_status_needs_a_sign_in(base):
@@ -145,12 +145,12 @@ def test_pep_status_needs_a_sign_in(base):
     anonymous = conn.getresponse()
     assert anonymous.status == 401
     assert anonymous.read() == b"sign in first"
-    conn.request("GET", "/pep-status", headers={"cookie": "sid=forged"})
+    conn.request("GET", "/pep-status", headers={"cookie": "wsfed_caep_python_sid=forged"})
     forged = conn.getresponse()
     forged.read()
     assert forged.status == 401
     sid = _sign_in(conn)
-    conn.request("GET", "/pep-status", headers={"cookie": f"sid={sid}"})
+    conn.request("GET", "/pep-status", headers={"cookie": f"wsfed_caep_python_sid={sid}"})
     signed_in = conn.getresponse()
     assert signed_in.status == 200
     assert __import__("json").loads(signed_in.read()) == {"configured": False}
@@ -170,7 +170,7 @@ def test_tabs_policy_counts_and_verification_row():
         attribute_friendly_names={},
     )
     app.sessions["local"] = who
-    headers = {"cookie": f"sid={_sign(app.secret, 'local')}"}
+    headers = {"cookie": f"wsfed_caep_python_sid={_sign(app.secret, 'local')}"}
     status, _fields, payload = app("GET", "/", headers, b"")
     page = payload.decode()
     assert status == 200
