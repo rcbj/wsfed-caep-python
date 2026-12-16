@@ -313,23 +313,23 @@ def _sign_in_as(host: str, port: int, name: str) -> str:
     login = conn.getresponse()
     login.read()
     params = dict(parse_qsl(urlsplit(login.getheader("location")).query))
-    pending = _cookies(login)["wsfed_pending"]
+    pending = _cookies(login)["wsfed_caep_python_pending"]
     body = urlencode({
         "wa": "wsignin1.0",
         "wresult": wresult(token=signed_assertion(name_id=name)["xml"]),
         "wctx": params["wctx"],
     }).encode()
-    conn.request("POST", "/wsfed", body=body, headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"wsfed_pending={pending}"})
+    conn.request("POST", "/wsfed", body=body, headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"wsfed_caep_python_pending={pending}"})
     reply = conn.getresponse()
     reply.read()
     assert reply.status == 303
     conn.close()
-    return _cookies(reply)["sid"]
+    return _cookies(reply)["wsfed_caep_python_sid"]
 
 
 def _home(host: str, port: int, sid: str) -> str:
     conn = HTTPConnection(host, port, timeout=10)
-    conn.request("GET", "/", headers={"cookie": f"sid={sid}"})
+    conn.request("GET", "/", headers={"cookie": f"wsfed_caep_python_sid={sid}"})
     page = conn.getresponse().read().decode()
     conn.close()
     return page
@@ -353,7 +353,7 @@ def test_concurrency_several_people_use_the_demo_at_once_and_see_only_their_own_
             if other != names[index]:
                 assert f"<strong>{other}</strong>" not in page
     conn = HTTPConnection(host, int(port), timeout=10)
-    conn.request("POST", "/logout", headers={"cookie": f"sid={out[0]}"})
+    conn.request("POST", "/logout", headers={"cookie": f"wsfed_caep_python_sid={out[0]}"})
     conn.getresponse().read()
     conn.close()
     assert "Sign in with WS-Federation" in _home(host, int(port), out[0])
