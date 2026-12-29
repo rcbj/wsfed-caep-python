@@ -19,6 +19,11 @@ is on, with XML Encryption's padding (only the last octet, 1 to 16, is read).
 Every cryptographic failure (wrong key, altered key or content, tag, padding, a content key of the
 wrong length, text that is not UTF-8) raises the same WsFedError: DECRYPT_FAILED. A structural
 refusal (an algorithm not accepted, CBC not allowed, a missing part) names what it refused.
+
+Providers (``providers.XML_KEY_MANAGEMENT`` and ``providers.XML_CONTENT``): RSA-OAEP key transport
+and every AES content cipher are python-xmlsec's (``xmlenc.py``); ECDH-ES with ConcatKDF and AES Key
+Wrap, and ML-KEM with HKDF, are this library's own (below). The checks here, above both, are the
+policy: what is accepted, which key fits which method, the first EncryptedKey only, the one error.
 """
 
 from __future__ import annotations
@@ -28,14 +33,13 @@ import binascii
 import re
 
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.kdf.concatkdf import ConcatKDFHash
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.keywrap import aes_key_unwrap
 from lxml import etree
 
+from wsfed_caep import xmlenc
 from wsfed_caep.errors import WsFedError
 from wsfed_caep.deckeys import DecryptionKey, decryption_key_of
 from wsfed_caep.xmlutil import NS, attr, child, descendants, text
@@ -144,18 +148,17 @@ def _oaep(method, alg: str, encrypted_key, key: DecryptionKey) -> bytes:
     digest = DIGESTS.get(digest_uri) if digest_uri else "sha1"
     if not digest:
         _refuse(f"the OAEP digest {digest_uri} is not supported")
-    mgf = "sha1"
     if alg == OAEP and method is not None:
         mgf_el = child(method, XENC11, "MGF")
         mgf_uri = attr(mgf_el, "Algorithm") if mgf_el is not None else None
-        if mgf_uri:
-            mgf = MGFS.get(mgf_uri)
-            if not mgf:
-                _refuse(f"the OAEP mask generation function {mgf_uri} is not supported")
-    ciphertext = _cipher_value(encrypted_key)
+        if mgf_uri and not MGFS.get(mgf_uri):
+            _refuse(f"the OAEP mask generation function {mgf_uri} is not supported")
+    _cipher_value(encrypted_key)
+    # providers.XML_KEY_MANAGEMENT: both RSA-OAEP methods are python-xmlsec's.
     try:
-        return key.key.decrypt(ciphertext, padding.OAEP(mgf=padding.MGF1(algorithm=_HASH[mgf]()),
-                                                       algorithm=_HASH[digest](), label=None))
+        return xmlenc.unwrap_rsa_oaep(encrypted_key, key.key, mgf1p=alg == OAEP_MGF1P)
+    except xmlenc.Unavailable:
+        raise
     except Exception:
         raise _Failed() from None
 
@@ -254,21 +257,11 @@ def _content_key(encrypted_key, key: DecryptionKey, cipher_uri: str, cipher_leng
     return b""
 
 
-def _decrypt_content(blob: bytes, content_key: bytes, gcm: bool) -> bytes:
+def _decrypt_content(data, content_key: bytes) -> bytes:
+    # providers.XML_CONTENT: every AES content cipher is python-xmlsec's.
     try:
-        if gcm:
-            if len(blob) < 12 + 16:
-                raise _Failed()
-            return AESGCM(content_key).decrypt(blob[:12], blob[12:], None)
-        if len(blob) < 32 or len(blob) % 16:
-            raise _Failed()
-        decryptor = Cipher(algorithms.AES(content_key), modes.CBC(blob[:16])).decryptor()
-        plain = decryptor.update(blob[16:]) + decryptor.finalize()
-        pad = plain[-1]
-        if pad < 1 or pad > 16:
-            raise _Failed()
-        return plain[:-pad]
-    except _Failed:
+        return xmlenc.decrypt_content(data, content_key)
+    except xmlenc.Unavailable:
         raise
     except Exception:
         raise _Failed() from None
@@ -304,6 +297,11 @@ def decrypt_element(encrypted: etree._Element, key, allow_cbc: bool = False) -> 
         content_key = _content_key(encrypted_keys[0], key, alg, length)
         if len(content_key) != length:
             raise _Failed()
-        return _decrypt_content(_b64(text(cipher_value)), content_key, gcm).decode("utf-8")
+        blob = _b64(text(cipher_value))
+        if (gcm and len(blob) < 12 + 16) or (not gcm and (len(blob) < 32 or len(blob) % 16)):
+            raise _Failed()
+        return _decrypt_content(data, content_key).decode("utf-8")
+    except xmlenc.Unavailable as err:
+        raise WsFedError("decryption", str(err)) from None
     except (_Failed, UnicodeDecodeError):
         raise WsFedError("decryption", DECRYPT_FAILED) from None
