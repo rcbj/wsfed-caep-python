@@ -16,6 +16,7 @@ when its libxml2 differs from lxml's), and one that does gets ``Unavailable`` sa
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from cryptography.hazmat.primitives import serialization
@@ -25,6 +26,7 @@ from wsfed_caep.xmlutil import NS, child
 
 XENC11 = "http://www.w3.org/2009/xmlenc11#"
 
+_log = logging.getLogger("wsfed_caep")
 _lock = threading.Lock()
 _module = None
 
@@ -41,7 +43,8 @@ def _xmlsec():
                 try:
                     import xmlsec
                 except Exception as err:  # ImportError, or xmlsec.Error on a libxml2 mismatch
-                    raise Unavailable(f"decrypting XML Encryption needs python-xmlsec, which cannot be loaded here: {err}") from None
+                    _log.debug("python-xmlsec cannot be imported: %s: %s", type(err).__name__, err)
+                    raise Unavailable("decrypting XML Encryption needs python-xmlsec, which cannot be loaded here") from None
                 _module = xmlsec
     return _module
 

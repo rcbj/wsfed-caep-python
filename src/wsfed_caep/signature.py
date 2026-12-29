@@ -66,6 +66,10 @@ def verify_signed(xml: str, el: etree._Element, certs: list[x509.Certificate], w
     sig_alg = _algorithm_of(signed_info, "SignatureMethod")
     if sig_alg not in SIGNATURE_ALGORITHMS:
         raise WsFedError("signature", f"{what}'s signature uses {sig_alg or '(none)'}, which is refused (accepted: {', '.join(SIGNATURE_ALGORITHMS.values())}; SHA-1 is not)")
+    method_el = child(signed_info, NS["ds"], "SignatureMethod")
+    if method_el is not None and any(isinstance(node.tag, str) for node in method_el):
+        # A parameter such as an ML-DSA SignatureContext would change what the key signs.
+        raise WsFedError("signature", f"{what}'s SignatureMethod carries parameters, which are refused; ML-DSA XML signatures require the empty context")
     refs = children(signed_info, NS["ds"], "Reference")
     if len(refs) != 1:
         raise WsFedError("signature", f"{what}'s signature has {len(refs)} references; exactly one is accepted")
