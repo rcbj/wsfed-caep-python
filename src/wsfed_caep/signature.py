@@ -2,22 +2,24 @@
 # SPDX-License-Identifier: MIT
 """Enveloped XML Signature on a SAML 2.0 assertion. The signed bytes are what is read afterwards.
 
-SignatureMethod: rsa-sha256/384/512, ecdsa-sha256/384 (raw r || s; DER is also read), ml-dsa-44/65/87
-and slh-dsa-sha2-128s (pure, empty context), verified with the configured certificate's key (sigalgs).
-A Reference with no canonicalization Transform is serialized with inclusive Canonical XML 1.0, as
-XMLDSig section 4.4.3.2 says.
+This is the policy above both providers (``xmldsig.py``; ``providers.XML_SIGNATURE`` says which
+verifies which SignatureMethod): exactly one Reference, to the element itself; the accepted
+SignatureMethods, digests, transforms and canonicalizations; the configured certificates only, each
+fitting the method (``sigalgs.xml_key_fits``). SignatureMethod: rsa-sha256/384/512, ecdsa-sha256/384
+(raw r || s) and ml-dsa-44/65/87 are signxml's; slh-dsa-sha2-128s (pure, empty context) is this
+library's own. A Reference with no canonicalization Transform is serialized with inclusive Canonical
+XML 1.0, as XMLDSig section 4.4.3.2 says.
 """
 
 from __future__ import annotations
-
-import base64
-import hashlib
 
 from cryptography import x509
 from lxml import etree
 
 from wsfed_caep.errors import WsFedError
-from wsfed_caep.sigalgs import XML_SIGNATURE_METHODS, verify_xml_signature, xml_signature_name
+from wsfed_caep.sigalgs import XML_SIGNATURE_METHODS, xml_key_fits, xml_signature_name
+from wsfed_caep.xmldsig import c14n as _c14n  # noqa: F401  (tests/stub_idp.py signs with it)
+from wsfed_caep.xmldsig import provider_for
 from wsfed_caep.xmlutil import NS, attr, child, children
 
 EXC_C14N = "http://www.w3.org/2001/10/xml-exc-c14n#"
@@ -36,8 +38,6 @@ DIGEST_ALGORITHMS = {
 TRANSFORMS = {ENVELOPED, EXC_C14N, EXC_C14N_COMMENTS, C14N}
 CANONICALIZATIONS = {EXC_C14N, EXC_C14N_COMMENTS, C14N}
 
-_DIGESTLIB = {"sha256": hashlib.sha256, "sha384": hashlib.sha384, "sha512": hashlib.sha512}
-
 
 def is_signed(el: etree._Element) -> bool:
     return len(children(el, NS["ds"], "Signature")) > 0
@@ -46,33 +46,6 @@ def is_signed(el: etree._Element) -> bool:
 def _algorithm_of(parent: etree._Element, local: str) -> str:
     element = child(parent, NS["ds"], local)
     return (attr(element, "Algorithm") or "") if element is not None else ""
-
-
-def _prefixes(method: etree._Element | None) -> list[str] | None:
-    if method is None:
-        return None
-    for node in method:
-        if not isinstance(node.tag, str):
-            continue
-        q = etree.QName(node)
-        if q.localname == "InclusiveNamespaces":
-            raw = node.get("PrefixList") or ""
-            return [part for part in raw.split() if part] or []
-    return None
-
-
-def _c14n(element: etree._Element, algorithm: str, prefixes: list[str] | None) -> bytes:
-    exclusive = algorithm.startswith(EXC_C14N)
-    comments = algorithm.endswith("WithComments")
-    kwargs = {}
-    if exclusive and prefixes:
-        kwargs["inclusive_ns_prefixes"] = prefixes
-    return etree.tostring(element, method="c14n", exclusive=exclusive, with_comments=comments, **kwargs)
-
-
-def _b64(element: etree._Element | None) -> bytes:
-    raw = "".join((element.text or "").split()) if element is not None else ""
-    return base64.b64decode(raw)
 
 
 def verify_signed(xml: str, el: etree._Element, certs: list[x509.Certificate], what: str) -> str | None:
@@ -93,6 +66,10 @@ def verify_signed(xml: str, el: etree._Element, certs: list[x509.Certificate], w
     sig_alg = _algorithm_of(signed_info, "SignatureMethod")
     if sig_alg not in SIGNATURE_ALGORITHMS:
         raise WsFedError("signature", f"{what}'s signature uses {sig_alg or '(none)'}, which is refused (accepted: {', '.join(SIGNATURE_ALGORITHMS.values())}; SHA-1 is not)")
+    method_el = child(signed_info, NS["ds"], "SignatureMethod")
+    if method_el is not None and any(isinstance(node.tag, str) for node in method_el):
+        # A parameter such as an ML-DSA SignatureContext would change what the key signs.
+        raise WsFedError("signature", f"{what}'s SignatureMethod carries parameters, which are refused; ML-DSA XML signatures require the empty context")
     refs = children(signed_info, NS["ds"], "Reference")
     if len(refs) != 1:
         raise WsFedError("signature", f"{what}'s signature has {len(refs)} references; exactly one is accepted")
@@ -111,42 +88,8 @@ def verify_signed(xml: str, el: etree._Element, certs: list[x509.Certificate], w
     if not certs:
         raise WsFedError("signature", f"no signing certificate is known for the identity provider, so {what} cannot be verified")
 
-    ref_c14n = _reference_c14n(el, sig_el, transform_els)
-    digest_value = child(ref, NS["ds"], "DigestValue")
-    got = _DIGESTLIB[_digest_name(digest_alg)](ref_c14n).digest()
-    if got != _b64(digest_value):
+    usable = [cert for cert in certs if xml_key_fits(cert, sig_alg)]
+    signed = provider_for(sig_alg).verify(el, sig_el, sig_alg, usable) if usable else None
+    if signed is None:
         raise WsFedError("signature", f"{what}'s signature does not verify against the identity provider's certificate: the signature does not verify")
-
-    info_bytes = _c14n(signed_info, c14n_alg, _prefixes(child(signed_info, NS["ds"], "CanonicalizationMethod")))
-    signature = _b64(child(sig_el, NS["ds"], "SignatureValue"))
-    for cert in certs:
-        if verify_xml_signature(cert, sig_alg, info_bytes, signature):
-            return ref_c14n.decode("utf-8")
-    raise WsFedError("signature", f"{what}'s signature does not verify against the identity provider's certificate: the signature does not verify")
-
-
-def _digest_name(algorithm: str) -> str:
-    return {"http://www.w3.org/2001/04/xmlenc#sha256": "sha256", "http://www.w3.org/2001/04/xmldsig-more#sha384": "sha384", "http://www.w3.org/2001/04/xmlenc#sha512": "sha512"}[algorithm]
-
-
-def _reference_c14n(element: etree._Element, signature: etree._Element, transforms: list[etree._Element]) -> bytes:
-    # With no canonicalization Transform the node-set is serialized as inclusive C14N 1.0.
-    algorithm = C14N
-    prefixes: list[str] | None = None
-    enveloped = False
-    for transform in transforms:
-        alg = attr(transform, "Algorithm") or ""
-        if alg == ENVELOPED:
-            enveloped = True
-        elif alg in CANONICALIZATIONS:
-            algorithm = alg
-            prefixes = _prefixes(transform)
-    parent = signature.getparent()
-    index = list(parent).index(signature) if parent is not None else None
-    if enveloped and parent is not None:
-        parent.remove(signature)
-    try:
-        return _c14n(element, algorithm, prefixes)
-    finally:
-        if enveloped and parent is not None and index is not None and signature.getparent() is None:
-            parent.insert(index, signature)
+    return signed.decode("utf-8")
