@@ -77,7 +77,8 @@ class StandardXmlSignature:
 def _detached_copy(el: etree._Element) -> etree._Element:
     """The element as its own document, with the namespace declarations in scope where it stands."""
     parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
-    return etree.fromstring(etree.tostring(el), parser)
+    # with_tail=False: text after the element is not part of it, and must not reach the parser.
+    return etree.fromstring(etree.tostring(el, with_tail=False), parser)
 
 
 class IyaXmlSignature:
@@ -132,9 +133,11 @@ def _prefixes(method: etree._Element | None) -> list[str] | None:
     return None
 
 
-def c14n(element: etree._Element, algorithm: str, prefixes: list[str] | None) -> bytes:
+def c14n(element: etree._Element, algorithm: str, prefixes: list[str] | None, same_document: bool = False) -> bytes:
     exclusive = algorithm.startswith(EXC_C14N)
-    comments = algorithm.endswith("WithComments")
+    # XMLDSig 4.4.3.3: a same-document reference ("#id") removes comments before any transform,
+    # so a WithComments canonicalization of it keeps none (as signxml does).
+    comments = algorithm.endswith("WithComments") and not same_document
     kwargs = {}
     if exclusive and prefixes:
         kwargs["inclusive_ns_prefixes"] = prefixes
@@ -163,7 +166,7 @@ def _reference_c14n(element: etree._Element, signature: etree._Element, transfor
     if enveloped and parent is not None:
         parent.remove(signature)
     try:
-        return c14n(element, algorithm, prefixes)
+        return c14n(element, algorithm, prefixes, same_document=True)
     finally:
         if enveloped and parent is not None and index is not None and signature.getparent() is None:
             parent.insert(index, signature)

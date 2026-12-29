@@ -51,7 +51,8 @@ def _xmlsec():
 
 def _detached(el: etree._Element) -> etree._Element:
     parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
-    copy = etree.fromstring(etree.tostring(el), parser)
+    # with_tail=False: text after the element is not part of it, and must not reach the parser.
+    copy = etree.fromstring(etree.tostring(el, with_tail=False), parser)
     key_info = child(copy, NS["ds"], "KeyInfo")
     if key_info is not None:
         copy.remove(key_info)

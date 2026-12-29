@@ -353,3 +353,41 @@ def test_concurrency_standard_and_iya_rows_verify_and_decrypt_together():
     assert not any(worker.is_alive() for worker in workers), "a raced thread did not finish"
     assert not errors, errors
     assert all(results)
+
+
+def test_python_xmlsec_and_lxml_share_one_libxml2():
+    """python-xmlsec refuses to load beside an lxml built on another libxml2; pyproject pins the pair."""
+    from wsfed_caep import xmlenc
+
+    xmlsec = xmlenc._xmlsec()
+    assert xmlsec.get_libxml_version() == etree.LIBXML_VERSION
+    assert xmlsec.get_libxml_compiled_version() == etree.LIBXML_COMPILED_VERSION
+
+
+def test_text_after_a_signed_assertion_is_not_part_of_it():
+    vector = _load("xml/rsa-sha256.json")
+    wrapper = parse_xml("<w>" + vector["assertion_xml"] + "not part of the assertion</w>")
+    assertion = wrapper[0]
+    assert assertion.tail == "not part of the assertion"
+    cert = x509.load_pem_x509_certificate(vector["certificate_pem"].encode("ascii"))
+    assert verify_signed("", assertion, [cert], "the assertion")
+
+
+@pytest.mark.parametrize("name", ["enc-rsa__aes256-gcm__rsa-oaep", "enc-rsa__aes256-gcm__rsa-oaep-mgf1p"])
+def test_text_after_the_encrypted_key_or_data_is_not_part_of_them(name):
+    vector, key = _decrypt_case(ENC / f"{name}.json")
+    root = etree.fromstring(vector["encrypted_xml"].encode())
+    xenc = "http://www.w3.org/2001/04/xmlenc#"
+    root.find(f".//{{{xenc}}}EncryptedKey").tail = "after the key"
+    root.find(f"{{{xenc}}}EncryptedData").tail = "after the data"
+    assert decrypt_element(root, key) == vector["plaintext_xml"]
+
+
+def test_the_iya_route_strips_comments_from_a_same_document_reference():
+    """XMLDSig 4.4.3.3, as signxml does: WithComments keeps no comment of a "#id" reference."""
+    root = parse_xml('<a ID="_x"><b>one<!-- dropped -->two</b><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"/></a>')
+    sig = root[1]
+    transform = etree.fromstring(b'<ds:Transform xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#WithComments"/>')
+    enveloped = etree.fromstring(b'<ds:Transform xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>')
+    out = xmldsig._reference_c14n(root, sig, [enveloped, transform])
+    assert out == b'<a ID="_x"><b>onetwo</b></a>'
