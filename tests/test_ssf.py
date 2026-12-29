@@ -321,3 +321,33 @@ def test_refuses_a_transmitter_without_poll_delivery():
     with pytest.raises(WsFedError) as caught:
         receiver.start()
     assert caught.value.code == "ssf"
+
+
+def test_a_session_that_could_not_be_removed_leaves_the_set_to_be_delivered_again(stub: _Stub):
+    from wsfed_caep.token_cache import CacheContentionError
+
+    ended: list[list[str]] = []
+    receiver = SignalsReceiver(stub.url, lambda ids, _event: ended.append(list(ids)), log=_Log())
+    receiver.start()
+    receiver.stop()
+    receiver.track("L-f1", _login("fay", "IDP-F1"))
+    real = receiver._index.take
+    calls: list[str] = []
+
+    def contended(local_id):
+        calls.append(local_id)
+        if len(calls) == 1:
+            raise CacheContentionError("contended")
+        return real(local_id)
+
+    receiver._index.take = contended
+    jti = _set(stub, EVENT["session_revoked"], {"format": "complex", "user": {"format": "iss_sub", "iss": stub.url, "sub": "urn:uuid:fay"}, "session": {"format": "opaque", "id": "IDP-F1"}})
+    receiver.poll_once()
+    receiver.poll_once()
+    assert jti not in stub.errs, "not refused"
+    assert jti not in stub.acked and jti in stub.queue, "delivered again"
+    receiver.poll_once()
+    receiver.poll_once()
+    assert jti in stub.acked and jti not in stub.errs
+    assert ended == [["L-f1"], ["L-f1"]]
+    assert calls == ["L-f1", "L-f1"]
