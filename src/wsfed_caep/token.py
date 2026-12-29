@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
-from wsfed_caep.replay import replay_key
+from wsfed_caep.replay import check_and_record
 from wsfed_caep.encryption import decrypt_element
 from wsfed_caep.errors import WsFedError
 from wsfed_caep.signature import verify_signed
@@ -259,9 +259,10 @@ def validate_token(wresult: str, ctx: dict) -> WsFedLogin:
                 friendly[name] = friendly_name
     keep_ms = max(_ms(confirmed_until), _ms(not_on_or_after) if not_on_or_after else 0) + skew
     keep_until = datetime.fromtimestamp(keep_ms / 1000, tz=timezone.utc)
-    # The cache records a hash of the issuer and assertion id, never the id itself.
-    replay_id = replay_key(ctx["idp_entity_id"], assertion_id)
-    recorded = ctx["replay_cache"].check_and_record(replay_id, keep_until)
+    # The cache records a hash of the issuer and assertion id, never the id itself; the key an
+    # earlier release recorded is checked too while legacy_replay_keys is on.
+    recorded = check_and_record(ctx["replay_cache"], ctx["idp_entity_id"], assertion_id, keep_until,
+                                ctx.get("legacy_replay_keys", True))
     if recorded:
         raise WsFedError("replay", f"the assertion {assertion_id} has been accepted before")
     login = WsFedLogin(
