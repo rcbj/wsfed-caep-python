@@ -3,7 +3,7 @@
 
 from wsfed_caep.ssf.events import (
     CAEP_EVENTS,
-    CREDENTIAL_ENDING_EVENTS,
+    OPTIONAL_ENDING_EVENTS,
     DEFAULT_ENDING_EVENTS,
     DEFAULT_EVENTS_REQUESTED,
     EVENT,
@@ -15,7 +15,7 @@ from wsfed_caep.ssf.session_index import DEFAULT_SUBJECT_ATTRIBUTE, MemorySessio
 
 __all__ = [
     "CAEP_EVENTS",
-    "CREDENTIAL_ENDING_EVENTS",
+    "OPTIONAL_ENDING_EVENTS",
     "DEFAULT_ENDING_EVENTS",
     "DEFAULT_EVENTS_REQUESTED",
     "DEFAULT_SUBJECT_ATTRIBUTE",

@@ -28,7 +28,7 @@ from wsfed_caep.token_cache import (
 )
 from wsfed_caep.ssf import (
     CAEP_EVENTS,
-    CREDENTIAL_ENDING_EVENTS,
+    OPTIONAL_ENDING_EVENTS,
     DEFAULT_ENDING_EVENTS,
     DEFAULT_EVENTS_REQUESTED,
     EVENT,
@@ -53,7 +53,7 @@ __all__ = [
     "StaticCacheKeyProvider",
     "harden_process",
     "replay_key",
-    "CREDENTIAL_ENDING_EVENTS",
+    "OPTIONAL_ENDING_EVENTS",
     "DEFAULT_ENDING_EVENTS",
     "DEFAULT_EVENTS_REQUESTED",
     "DEFAULT_SUBJECT_ATTRIBUTE",
