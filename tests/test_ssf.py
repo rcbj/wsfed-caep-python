@@ -324,8 +324,6 @@ def test_refuses_a_transmitter_without_poll_delivery():
 
 
 def test_a_session_that_could_not_be_removed_leaves_the_set_to_be_delivered_again(stub: _Stub):
-    from wsfed_caep.token_cache import CacheContentionError
-
     ended: list[list[str]] = []
     receiver = SignalsReceiver(stub.url, lambda ids, _event: ended.append(list(ids)), log=_Log())
     receiver.start()
@@ -337,7 +335,7 @@ def test_a_session_that_could_not_be_removed_leaves_the_set_to_be_delivered_agai
     def contended(local_id):
         calls.append(local_id)
         if len(calls) == 1:
-            raise CacheContentionError("contended")
+            raise ConnectionError("the store is down")
         return real(local_id)
 
     receiver._index.take = contended
@@ -351,3 +349,98 @@ def test_a_session_that_could_not_be_removed_leaves_the_set_to_be_delivered_agai
     assert jti in stub.acked and jti not in stub.errs
     assert ended == [["L-f1"], ["L-f1"]]
     assert calls == ["L-f1", "L-f1"]
+
+
+def _fay_revoked(stub):
+    return _set(stub, EVENT["session_revoked"], {"format": "complex", "user": {"format": "iss_sub", "iss": stub.url, "sub": "urn:uuid:fay"}, "session": {"format": "opaque", "id": "IDP-F1"}})
+
+
+def test_a_session_removal_that_keeps_failing_refuses_the_set_and_is_retried_locally(stub):
+    log = _Log()
+    errors = log.errors
+
+    receiver = SignalsReceiver(stub.url, lambda ids, event=None: None, log=log,
+                               session_removal_retry_sec=0)
+    receiver.start()
+    receiver.stop()
+    receiver.track("L-f1", _login("fay", "IDP-F1"))
+    real = receiver._index.take
+    away = {"on": True}
+
+    def take(local_id):
+        if away["on"]:
+            raise ConnectionError("the store is down")
+        return real(local_id)
+
+    receiver._index.take = take
+    jti = _fay_revoked(stub)
+    receiver.poll_once()
+    receiver.poll_once()
+    assert jti in stub.errs and jti not in stub.acked
+    assert any(jti in line and "session-revoked" in line and "ConnectionError" in line for line in errors)
+    assert len(receiver._retries) == 1 and receiver._index.contains("L-f1")
+    away["on"] = False  # the store comes back
+    receiver.poll_once()
+    assert not receiver._index.contains("L-f1") and len(receiver._retries) == 0
+
+
+def test_the_session_removal_bound_runs_from_the_sets_first_failure(stub, monkeypatch):
+    import time as real_time
+
+    from wsfed_caep.ssf import receiver as receiver_module
+
+    class _Shifted:
+        offset = 0.0
+
+        def time(self):
+            return real_time.time() + self.offset
+
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+    clock = _Shifted()
+    monkeypatch.setattr(receiver_module, "time", clock)
+    receiver = SignalsReceiver(stub.url, lambda ids, event=None: None, log=_Log())
+    receiver.start()
+    receiver.stop()
+    receiver.track("L-g1", _login("gil", "IDP-G1"))
+    receiver.track("L-g2", _login("gil", "IDP-G2"))
+
+    def down(_local_id):
+        raise ConnectionError("the store is down")
+
+    receiver._index.take = down
+    jti = _set(stub, EVENT["account_disabled"], {"format": "iss_sub", "iss": stub.url, "sub": "urn:uuid:gil"})
+    receiver.poll_once()
+    receiver.poll_once()
+    assert jti not in stub.errs and jti not in stub.acked
+    clock.offset = receiver_module.SESSION_REMOVAL_RETRY_SEC + 1
+    receiver.poll_once()
+    receiver.poll_once()
+    assert jti in stub.errs and jti not in stub.acked
+    assert len(receiver._retries) == 2
+
+
+def test_a_failed_look_up_while_ending_a_session_does_not_lose_its_remove_subject(stub):
+    armed = {"on": False}
+    receiver = SignalsReceiver(stub.url, lambda ids, event=None: armed.update(on=not armed.get("used")),
+                               log=_Log())
+    receiver.start()
+    receiver.stop()
+    receiver.track("L-h1", _login("hal", "IDP-H1"))
+    removed = []
+    receiver._subject_call = lambda add, session: removed.append(session.get("person")) if not add else None
+    real = receiver._index.by_person
+
+    def by_person(person):
+        if armed["on"]:
+            armed.update(on=False, used=True)
+            raise ConnectionError("the store is down")
+        return real(person)
+
+    receiver._index.by_person = by_person
+    jti = _set(stub, EVENT["session_revoked"], {"format": "complex", "user": {"format": "iss_sub", "iss": stub.url, "sub": "urn:uuid:hal"}, "session": {"format": "opaque", "id": "IDP-H1"}})
+    for _ in range(4):
+        receiver.poll_once()
+    assert jti in stub.acked and jti not in stub.errs
+    assert "urn:uuid:hal" in removed
