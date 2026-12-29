@@ -39,8 +39,8 @@ title: Signature and encryption algorithms
 | `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256` | XML Signature, RSA PKCS#1 v1.5 SHA-256 | the SAML 2.0 assertion in the RSTR | RSA certificate key, 2048 bits or more |
 | `http://www.w3.org/2001/04/xmldsig-more#rsa-sha384` | XML Signature, RSA PKCS#1 v1.5 SHA-384 | the SAML 2.0 assertion in the RSTR | RSA, 2048 bits or more |
 | `http://www.w3.org/2001/04/xmldsig-more#rsa-sha512` | XML Signature, RSA PKCS#1 v1.5 SHA-512 | the SAML 2.0 assertion in the RSTR | RSA, 2048 bits or more |
-| `http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256` | XML Signature, ECDSA SHA-256 | the SAML 2.0 assertion in the RSTR | EC P-256, P-384 or P-521; raw `r \|\| s` (DER is also read). See rcbj/iya-sts#2692 below |
-| `http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384` | XML Signature, ECDSA SHA-384 | the SAML 2.0 assertion in the RSTR | EC P-256, P-384 or P-521; raw `r \|\| s` (DER is also read). See rcbj/iya-sts#2692 below |
+| `http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256` | XML Signature, ECDSA SHA-256 | the SAML 2.0 assertion in the RSTR | EC P-256, P-384 or P-521; raw `r \|\| s` (XML Signature 1.1), never DER. See rcbj/iya-sts#2692 below |
+| `http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384` | XML Signature, ECDSA SHA-384 | the SAML 2.0 assertion in the RSTR | EC P-256, P-384 or P-521; raw `r \|\| s` (XML Signature 1.1), never DER. See rcbj/iya-sts#2692 below |
 | `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44` | XML Signature, ML-DSA-44 | the SAML 2.0 assertion in the RSTR | ML-DSA-44 certificate key (RFC 9881); pure, empty context |
 | `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-65` | XML Signature, ML-DSA-65 | the SAML 2.0 assertion in the RSTR | ML-DSA-65 certificate key; pure, empty context |
 | `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-87` | XML Signature, ML-DSA-87 | the SAML 2.0 assertion in the RSTR | ML-DSA-87 certificate key; pure, empty context |
@@ -52,7 +52,7 @@ title: Signature and encryption algorithms
 - **Refused.** An unsigned SET, `alg` `none`, `HS256`/`HS384`/`HS512`, any name not in the table (including `Ed448`, `ESP256`, `ESP384`, `ESP512`), a `crit` header, and every SHA-1 XML method (`rsa-sha1`, `ecdsa-sha1`).
 - **Canonicalization.** A Reference that lists no canonicalization Transform is canonicalized with inclusive Canonical XML 1.0, as XMLDSig section 4.4.3.2 says.
 - **rcbj/iya-sts#2692.** iya-sts's ECDSA XML signatures list only the `enveloped-signature` Transform and omit exclusive c14n. In WS-Federation the assertion is always nested inside the RSTR, so until #2692 is fixed an ECDSA-signed assertion from iya-sts fails its digest here. This library follows XML Signature and does not work around it; use an RSA or post-quantum signing key for a WS-Federation realm.
-- **Runtime.** Python 3.11 or later (the Docker images use 3.15). RSA, ECDSA, EdDSA and ML-DSA are `cryptography` 47 or later (Apache-2.0 or BSD-3-Clause; 47 has ML-DSA). SLH-DSA is `pqcrypto` 1.0.0 or later (Apache-2.0), because `cryptography` has no SLH-DSA. XML is `lxml` 5 or later (BSD-3-Clause).
+- **Runtime.** Python 3.11 or later (the Docker images use 3.15). The JWS algorithms RS, PS, ES, ES256K and EdDSA are joserfc's, and the XML SignatureMethods rsa, ecdsa and ml-dsa are signxml's ([Providers](#providers)); both rest on `cryptography` 50 or later (Apache-2.0 or BSD-3-Clause), which this library's own ML-DSA JWS and composite code also uses. SLH-DSA is `pqcrypto` 1.0.0 or later (Apache-2.0), because `cryptography` has no SLH-DSA. XML is `lxml` 5.2.1 or later (BSD-3-Clause).
 - **Interop.** `tests/test_signature_algorithms.py` runs every vector in `tests/fixtures/sig-interop` (made by iya-sts's signer) through `verify_compact_jws` and `verify_signed`: every valid one verifies and every altered one is refused. `test_every_listed_jws_algorithm_has_a_passing_case` and `test_every_listed_xml_method_has_a_passing_vector` fail if an allowed algorithm has nothing that verifies.
 
 ### Signed by the library
@@ -65,6 +65,63 @@ This library signs no protocol message. The `wsignin1.0` sign-in request (`Relyi
 | The TLS client handshake to the Shared Signals transmitter (mutual TLS) | Whatever Python's `ssl` (OpenSSL) negotiates for the key | — | `ssf.clientKey` (any key OpenSSL accepts; the demo's is EC P-256), or else the relying party's `privateKey` when it is RSA or EC (an ML-KEM key cannot be a TLS key) | `ssf.clientCertificate` and `ssf.clientKey`; else `privateKey` and `certificate` (`ResolvedConfig.ssf_tls_client`) |
 
 At configuration time `config.client_identity_problem` signs a fixed test string (RSA PKCS#1 v1.5 SHA-256, or ECDSA SHA-256) only to check that the key matches its certificate; nothing is sent. The optional embedded PEP (`pep` section, the `iya-pep` package) signs its own assertion and DPoP proofs with `pep.assertionKey`; that is `iya-pep`'s signing, and this library only refuses a PEP key that is its `privateKey` (RSA or EC; an ML-KEM key cannot be a signing key).
+
+## Providers
+
+Every algorithm above is verified or decrypted by one of two providers, and `src/wsfed_caep/providers.py` is the one table that says which. `standard` is a maintained library: [joserfc](https://pypi.org/project/joserfc/) 1.8.0 or later (BSD-3-Clause) for the Security Event Token JWS, [signxml](https://pypi.org/project/signxml/) 5.6.1 or later (Apache-2.0) for XML Signature, [python-xmlsec](https://pypi.org/project/xmlsec/) 1.3.18 or later (MIT; its wheels carry xmlsec1 1.3.13) for XML Encryption. `iya` is this library's own code, kept only for what those libraries do not support yet. The checks in the list above (which algorithms are accepted, key types and sizes, the configured certificates and the transmitter's JWKS as the only keys, exactly one Reference to the element itself, duplicate IDs, the one decryption error) are made above both providers and do not depend on which one runs.
+
+| Algorithm | Kind | Provider |
+|---|---|---|
+| `RS256` | JWS | `standard`: joserfc |
+| `RS384` | JWS | `standard`: joserfc |
+| `RS512` | JWS | `standard`: joserfc |
+| `PS256` | JWS | `standard`: joserfc |
+| `PS384` | JWS | `standard`: joserfc |
+| `PS512` | JWS | `standard`: joserfc |
+| `ES256` | JWS | `standard`: joserfc |
+| `ES384` | JWS | `standard`: joserfc |
+| `ES512` | JWS | `standard`: joserfc |
+| `ES256K` | JWS | `standard`: joserfc |
+| `EdDSA` | JWS | `standard`: joserfc |
+| `Ed25519` | JWS | `standard`: joserfc |
+| `ML-DSA-44` | JWS | `iya`: joserfc 1.8.0 has no ML-DSA and no AKP key type |
+| `ML-DSA-65` | JWS | `iya`: joserfc 1.8.0 has no ML-DSA and no AKP key type |
+| `ML-DSA-87` | JWS | `iya`: joserfc 1.8.0 has no ML-DSA and no AKP key type |
+| `SLH-DSA-SHA2-128s` | JWS | `iya`: draft name; no joserfc release has it |
+| `SLH-DSA-SHAKE-128s` | JWS | `iya`: draft name; no joserfc release has it |
+| `ML-DSA-44-ES256` | JWS | `iya`: draft name; no joserfc release has it |
+| `ML-DSA-65-ES256` | JWS | `iya`: draft name; no joserfc release has it |
+| `ML-DSA-65-ES384` | JWS | `iya`: draft name; no joserfc release has it |
+| `ML-DSA-87-ES384` | JWS | `iya`: draft name; no joserfc release has it |
+| `ML-DSA-44-Ed25519` | JWS | `iya`: draft name; no joserfc release has it |
+| `ML-DSA-65-Ed25519` | JWS | `iya`: draft name; no joserfc release has it |
+| `ML-DSA-87-Ed448` | JWS | `iya`: draft name; no joserfc release has it |
+| `http://www.w3.org/2001/04/xmldsig-more#rsa-sha256` | XML Signature | `standard`: signxml |
+| `http://www.w3.org/2001/04/xmldsig-more#rsa-sha384` | XML Signature | `standard`: signxml |
+| `http://www.w3.org/2001/04/xmldsig-more#rsa-sha512` | XML Signature | `standard`: signxml |
+| `http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256` | XML Signature | `standard`: signxml |
+| `http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384` | XML Signature | `standard`: signxml |
+| `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44` | XML Signature | `standard`: signxml |
+| `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-65` | XML Signature | `standard`: signxml |
+| `http://www.w3.org/2026/08/xmldsig-more#ml-dsa-87` | XML Signature | `standard`: signxml |
+| `http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128s` | XML Signature | `iya`: signxml 5.6.1 has no SLH-DSA |
+| `http://www.w3.org/2009/xmlenc11#rsa-oaep` | XML Encryption key management | `standard`: python-xmlsec |
+| `http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p` | XML Encryption key management | `standard`: python-xmlsec |
+| `http://www.w3.org/2001/04/xmlenc#kw-aes128` | XML Encryption key management | `iya`: python-xmlsec 1.3.18 fails the iya-sts ECDH-ES vector |
+| `http://www.w3.org/2001/04/xmlenc#kw-aes192` | XML Encryption key management | `iya`: python-xmlsec 1.3.18 fails the iya-sts ECDH-ES vector |
+| `http://www.w3.org/2001/04/xmlenc#kw-aes256` | XML Encryption key management | `iya`: python-xmlsec 1.3.18 fails the iya-sts ECDH-ES vector |
+| `http://www.w3.org/2026/08/xmldsig-more#ml-kem-512` | XML Encryption key management | `iya`: no xmlsec1 release has ML-KEM |
+| `http://www.w3.org/2026/08/xmldsig-more#ml-kem-768` | XML Encryption key management | `iya`: no xmlsec1 release has ML-KEM |
+| `http://www.w3.org/2026/08/xmldsig-more#ml-kem-1024` | XML Encryption key management | `iya`: no xmlsec1 release has ML-KEM |
+| `http://www.w3.org/2009/xmlenc11#aes128-gcm` | XML Encryption content | `standard`: python-xmlsec |
+| `http://www.w3.org/2009/xmlenc11#aes192-gcm` | XML Encryption content | `standard`: python-xmlsec |
+| `http://www.w3.org/2009/xmlenc11#aes256-gcm` | XML Encryption content | `standard`: python-xmlsec |
+| `http://www.w3.org/2001/04/xmlenc#aes128-cbc` | XML Encryption content | `standard`: python-xmlsec |
+| `http://www.w3.org/2001/04/xmlenc#aes192-cbc` | XML Encryption content | `standard`: python-xmlsec |
+| `http://www.w3.org/2001/04/xmlenc#aes256-cbc` | XML Encryption content | `standard`: python-xmlsec |
+
+- **How each is used.** joserfc parses every SET and applies a per-call allow-list of the one `alg` chosen; the `iya` JWS algorithms are registered with joserfc once, at import, and verified through its parsing (`ssf/jose.py`). signxml gets a detached copy of the assertion with its `KeyInfo` removed and the configured certificate, expects exactly one Reference, and only the octets it reports as signed are read afterwards (`xmldsig.py`). python-xmlsec decrypts the one chosen `EncryptedKey` and then the `EncryptedData` with the key given explicitly, never one found through `KeyInfo` (`xmlenc.py`); an `iya` key transport hands it the content key. python-xmlsec is imported on first use, so a relying party that receives no encrypted token works where it cannot be loaded.
+- **Moving a row.** `IYA_PENDING` in `providers.py` names, for each `iya` row, the library release expected to add it. `tests/test_providers.py` fails when a pinned library starts supporting an `iya` row (flip the row, delete its note, and the vectors must still pass) or stops supporting a `standard` one, and checks that every vector goes through the provider its row names.
 
 ## Encryption algorithms
 
@@ -80,6 +137,6 @@ Every cryptographic failure (a wrong key, an altered key or ciphertext, a GCM ta
 
 **Making the key.** `wsfed-caep generate-keys --alg <alg>` (`rsa`, the default, `ec-p256`, `ec-p384`, `ec-p521`, `ml-kem-512`, `ml-kem-768`, `ml-kem-1024`). OpenSSL 3.5 makes an ML-KEM pair too: `openssl genpkey -algorithm ML-KEM-768 -out rp.key`, `openssl pkey -in rp.key -pubout -out rp.pub`, then a certificate for that public key issued by any signing key you hold: `openssl x509 -new -subj "/CN=rp encryption" -force_pubkey rp.pub -CA ca.crt -CAkey ca.key -days 1095 -extfile ext.cnf -out rp.crt` with `ext.cnf` holding `keyUsage=critical,keyEncipherment`. An ML-KEM `privateKey` cannot be the Shared Signals TLS client key; give `ssf.clientCertificate` and `ssf.clientKey`.
 
-**Runtime:** RSA-OAEP, ECDH, AES-GCM, AES-CBC, AES Key Wrap, ConcatKDF, HKDF and ML-KEM-768/1024 are the `cryptography` package's (50 or later); ML-KEM-512 decapsulation is `pqcrypto`'s, from the expanded key `pqkem.mlkem_expand` derives from the 64-octet seed (FIPS 203, checked against the certificate's public key). TLS (to the metadata URL and the Shared Signals transmitter) is the platform's: Python's `ssl` module over OpenSSL.
+**Runtime:** RSA-OAEP, AES-GCM and AES-CBC are python-xmlsec's ([Providers](#providers)); ECDH, AES Key Wrap, ConcatKDF, HKDF and ML-KEM-768/1024 are the `cryptography` package's (50 or later), driven by this library's own code; ML-KEM-512 decapsulation is `pqcrypto`'s, from the expanded key `pqkem.mlkem_expand` derives from the 64-octet seed (FIPS 203, checked against the certificate's public key). TLS (to the metadata URL and the Shared Signals transmitter) is the platform's: Python's `ssl` module over OpenSSL.
 
 **Other cryptography:** the sign-in request id carried in `wctx` is 20 random bytes (`secrets.token_hex(20)`, `RelyingParty.login`); the replay cache keys assertions by their `ID` (`replay.py`); the generated certificate's subject key identifier is SHA-1 of the public key (RFC 5280 method 1, an identifier, not a signature).

@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Verify a Security Event Token (compact JWS) against the transmitter's JWKS. none and HMAC are refused.
 
-Every algorithm sigalgs verifies: RSA, ECDSA (with ES256K), EdDSA on Ed25519 and Ed448, ML-DSA,
-SLH-DSA and composite ML-DSA. The key must fit the algorithm (kty, crv, and alg for AKP keys).
+This is the policy above both providers (``ssf/jose.py``; ``providers.JWS`` says which verifies
+which alg): the accepted list, the crit refusal, the key chosen by kid from the JWKS only, and the key
+policy (``sigalgs.check_jwk``: kty, crv, AKP alg, RSA size and exponent). RSA, ECDSA (with ES256K)
+and EdDSA on Ed25519 and Ed448 are joserfc's; ML-DSA, SLH-DSA and composite ML-DSA are this
+library's own, registered with joserfc.
 """
 
 from __future__ import annotations
@@ -13,7 +16,8 @@ import json
 import re
 
 from wsfed_caep.errors import WsFedError
-from wsfed_caep.sigalgs import JWS_ALGS, jws_key, key_fits
+from wsfed_caep.sigalgs import JWS_ALGS, check_jwk, key_fits
+from wsfed_caep.ssf.jose import load_verifier
 
 ALGS = {alg: {"kty": kty} for alg, kty in JWS_ALGS.items()}
 SUPPORTED_JWS_ALGS = list(ALGS)
@@ -58,13 +62,13 @@ def verify_compact_jws(token: str, keys: list[dict]) -> dict:
     if not candidates:
         which = f" with kid {kid}" if kid else ""
         raise WsFedError("signature", f"the transmitter publishes no {kty} signing key{which} for {alg}")
-    data = f"{header_b}.{payload_b}".encode("ascii")
-    signature = _b64url(sig_b, "signature")
+    _b64url(sig_b, "signature")
     for jwk in candidates:
         try:
-            verifier = jws_key(jwk, alg)
+            check_jwk(jwk, alg)
+            verify = load_verifier(jwk, alg)
         except Exception as err:
             raise WsFedError("signature", f"the transmitter's key {jwk.get('kid') or ''} cannot be read: {err}") from err
-        if verifier.verify(data, signature):
+        if verify(token):
             return {"header": header, "payload": payload}
     raise WsFedError("signature", "the SET's signature does not verify against the transmitter's keys")

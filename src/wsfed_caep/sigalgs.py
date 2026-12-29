@@ -1,17 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 # SPDX-License-Identifier: MIT
 
-"""Every signature algorithm an iya-sts token or XML signature can carry, verified.
+"""The signature algorithms this library verifies, the key policy above every provider, and the
+`iya` signature code (providers.py says which algorithm goes where).
 
 JWS: RS/PS/ES 256/384/512 (RFC 7518), ES256K (RFC 8812), EdDSA on Ed25519 and Ed448
-(RFC 8037; the key's crv decides), Ed25519 (RFC 9864), ML-DSA-44/65/87 (FIPS 204, RFC 9964),
-SLH-DSA-SHA2-128s and SLH-DSA-SHAKE-128s (FIPS 205), and the composite ML-DSA algorithms of
-draft-ietf-jose-pq-composite-sigs-07 and -03 (both ECDSA encodings).
+(RFC 8037; the key's crv decides), Ed25519 (RFC 9864) are joserfc's (``ssf/jose.py``); this module
+keeps their key policy (``check_jwk``). ML-DSA-44/65/87 (FIPS 204, RFC 9964), SLH-DSA-SHA2-128s and
+SLH-DSA-SHAKE-128s (FIPS 205), and the composite ML-DSA algorithms of
+draft-ietf-jose-pq-composite-sigs-07 and -03 (both ECDSA encodings) are verified here (``jws_key``),
+registered with joserfc as algorithms.
 
-XML Signature: rsa-sha256/384/512 and ecdsa-sha256/384 (RFC 9231), ml-dsa-44/65/87 and
-slh-dsa-sha2-128s (draft-eastlake-rfc9231bis-xmlsec-uris-11), pure with an empty context.
+XML Signature: rsa-sha256/384/512, ecdsa-sha256/384 (RFC 9231) and ml-dsa-44/65/87 are signxml's
+(``xmldsig.py``); slh-dsa-sha2-128s (draft-eastlake-rfc9231bis-xmlsec-uris-11) is verified here
+(``verify_xml_signature``), pure with an empty context.
 
-ML-DSA, ECDSA, EdDSA and RSA are cryptography's; SLH-DSA is pqcrypto's, because
+ML-DSA, ECDSA and EdDSA primitives are cryptography's; SLH-DSA is pqcrypto's, because
 cryptography has no SLH-DSA. Nothing here raises on a bad signature: a miss is False.
 """
 
@@ -23,7 +27,7 @@ import re
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
 from pqcrypto.sign import slh_dsa_sha2_128s, slh_dsa_shake_128s
 
@@ -155,8 +159,12 @@ def key_fits(jwk: dict, alg: str) -> bool:
     return True
 
 
-def jws_key(jwk: dict, alg: str) -> JwsKey:
-    """The verifier for alg with this JWK. ValueError when the key cannot be read or does not fit alg."""
+def check_jwk(jwk: dict, alg: str) -> None:
+    """The key policy every provider runs under. ValueError when the key cannot be read or does not fit alg.
+
+    RSA of 2048 bits or more with an odd exponent of 3 or more; EC coordinates of the curve's size;
+    an OKP key of its curve's size; an AKP key's ``pub`` is checked by ``jws_key``.
+    """
     if not key_fits(jwk, alg):
         raise ValueError(f"the {jwk.get('kty') if isinstance(jwk, dict) else ''} key does not fit {alg}")
     kty = JWS_ALGS[alg]
@@ -166,32 +174,23 @@ def jws_key(jwk: dict, alg: str) -> JwsKey:
             raise ValueError(f"the RSA key has {n.bit_length()} bits, under {MIN_RSA_BITS}")
         if e < 3 or e % 2 == 0:
             raise ValueError("the RSA exponent is below 3 or even")
-        key = rsa.RSAPublicNumbers(e, n).public_key()
-        digest = _SHA["sha" + alg[2:]]
-        size = (n.bit_length() + 7) // 8
-        if alg.startswith("PS"):
-            def check(data, signature):
-                pss = padding.PSS(mgf=padding.MGF1(digest()), salt_length=digest.digest_size)
-                return len(signature) == size and _call(key.verify, signature, data, pss, digest())
-        else:
-            def check(data, signature):
-                return len(signature) == size and _call(key.verify, signature, data, padding.PKCS1v15(), digest())
-        return JwsKey(alg, check)
-    if kty == "EC":
-        crv, hash_name = _ECDSA[alg]
-        curve, size = _EC[crv]
+    elif kty == "EC":
+        crv, _hash_name = _ECDSA[alg]
+        _curve, size = _EC[crv]
         x, y = _b64u(jwk.get("x")), _b64u(jwk.get("y"))
         if len(x) != size or len(y) != size:
             raise ValueError(f"the {crv} key's coordinates are not {size} octets")
-        key = ec.EllipticCurvePublicKey.from_encoded_point(curve(), b"\x04" + x + y)
-        return JwsKey(alg, lambda data, signature: _ecdsa_raw(key, hash_name, size, data, signature))
-    if kty == "OKP":
-        cls, key_size, sig_size = _OKP[jwk["crv"]]
-        raw = _b64u(jwk.get("x"))
-        if len(raw) != key_size:
+    elif kty == "OKP":
+        _cls, key_size, _sig_size = _OKP[jwk["crv"]]
+        if len(_b64u(jwk.get("x"))) != key_size:
             raise ValueError(f"the {jwk['crv']} key is not {key_size} octets")
-        key = cls.from_public_bytes(raw)
-        return JwsKey(alg, lambda data, signature: len(signature) == sig_size and _call(key.verify, signature, data))
+
+
+def jws_key(jwk: dict, alg: str) -> JwsKey:
+    """The `iya` verifier for an AKP alg with this JWK. ValueError when the key cannot be read or does not fit alg."""
+    check_jwk(jwk, alg)
+    if JWS_ALGS[alg] != "AKP":
+        raise ValueError(f"{alg} is verified by joserfc, not here")
     pub = _b64u(jwk.get("pub"))
     if alg in _MLDSA:
         cls, key_size, sig_size = _MLDSA[alg]
@@ -284,7 +283,6 @@ _PQ_OIDS = {
     "ML-DSA-87": "2.16.840.1.101.3.4.3.19",
     "SLH-DSA-SHA2-128s": "2.16.840.1.101.3.4.3.20",
 }
-_XML_EC_CURVES = {ec.SECP256R1: 32, ec.SECP384R1: 48, ec.SECP521R1: 66}
 
 
 def _der(buf: bytes, at: int) -> tuple[int, int, int]:
@@ -347,41 +345,47 @@ def xml_signature_name(method: str) -> str:
     return method.rsplit("#", 1)[-1]
 
 
-def verify_xml_signature(cert: x509.Certificate, method: str, data: bytes, signature: bytes) -> bool:
-    """Verify an XML SignatureValue over the canonical SignedInfo octets with the certificate's key.
+_XML_EC_CURVES = (ec.SECP256R1, ec.SECP384R1, ec.SECP521R1)
 
-    RSA PKCS#1 v1.5 (2048 bits or more); ECDSA on P-256 or stronger, raw r || s (DER accepted);
-    ML-DSA and SLH-DSA pure with an empty context. False for any other method or a key that does
-    not fit the method.
+
+def xml_key_fits(cert: x509.Certificate, method: str) -> bool:
+    """The certificate key policy every XML Signature provider runs under.
+
+    RSA of 2048 bits or more for rsa-*; EC on P-256, P-384 or P-521 for either ecdsa-*; for the
+    post-quantum methods the SPKI algorithm OID of the method, parameters absent. Read before any
+    provider sees the certificate, so a key that does not fit is never tried.
     """
     spec = XML_SIGNATURE_METHODS.get(method)
     if spec is None:
         return False
-    kind, hash_name = spec
+    kind, _hash_name = spec
     try:
         if kind == "rsa":
             key = cert.public_key()
-            if not isinstance(key, rsa.RSAPublicKey) or key.key_size < MIN_RSA_BITS:
-                return False
-            return _call(key.verify, signature, data, padding.PKCS1v15(), _SHA[hash_name]())
+            return isinstance(key, rsa.RSAPublicKey) and key.key_size >= MIN_RSA_BITS
         if kind == "ecdsa":
             key = cert.public_key()
-            if not isinstance(key, ec.EllipticCurvePublicKey):
-                return False
-            size = _XML_EC_CURVES.get(type(key.curve))
-            if size is None:
-                return False
-            if len(signature) == 2 * size and _ecdsa_raw(key, hash_name, size, data, signature):
-                return True
-            return _ecdsa_der(key, hash_name, data, signature)
+            return isinstance(key, ec.EllipticCurvePublicKey) and isinstance(key.curve, _XML_EC_CURVES)
+        oid, _raw, no_parameters = certificate_spki(cert)
+        return oid == _PQ_OIDS[kind] and no_parameters
+    except Exception:
+        return False
+
+
+def verify_xml_signature(cert: x509.Certificate, method: str, data: bytes, signature: bytes) -> bool:
+    """`iya` XML Signature: an SLH-DSA SignatureValue over the canonical SignedInfo octets.
+
+    Pure with an empty context, with the certificate's key read from its DER. False for any other
+    method (signxml verifies those) or a key that does not fit the method.
+    """
+    spec = XML_SIGNATURE_METHODS.get(method)
+    if spec is None or spec[0] not in _SLHDSA:
+        return False
+    kind = spec[0]
+    try:
         oid, raw, no_parameters = certificate_spki(cert)
         if oid != _PQ_OIDS[kind] or not no_parameters:
             return False
-        if kind in _MLDSA:
-            cls, key_size, sig_size = _MLDSA[kind]
-            if len(raw) != key_size or len(signature) != sig_size:
-                return False
-            return _call(cls.from_public_bytes(raw).verify, signature, data)
         module, key_size, sig_size = _SLHDSA[kind]
         if len(raw) != key_size or len(signature) != sig_size:
             return False

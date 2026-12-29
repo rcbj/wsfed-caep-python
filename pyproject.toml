@@ -14,8 +14,11 @@ authors = [{ name = "Iya CyberSecurity Solutions, LLC" }]
 keywords = ["ws-federation", "wsfed", "saml2", "caep", "risc", "shared-signals"]
 dependencies = [
   "cryptography>=50",
+  "joserfc>=1.8.0",
+  "lxml>=5.2.1",
   "pqcrypto>=1.0.0",
-  "lxml>=5",
+  "signxml>=5.6.1",
+  "xmlsec>=1.3.18",
 ]
 
 [project.optional-dependencies]
@@ -33,6 +36,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "src", "tests"]
+# joserfc warns on the RFC 8037 name EdDSA, which iya-sts signs with (ssf/jose.py silences it
+# outside pytest, which resets warning filters per test).
+filterwarnings = ["ignore:EdDSA is deprecated:joserfc.errors.SecurityWarning"]
 
 [project.urls]
 Homepage = "https://github.com/rcbj/wsfed-caep-python"
