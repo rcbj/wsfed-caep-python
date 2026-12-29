@@ -7,6 +7,16 @@ from __future__ import annotations
 import threading
 from datetime import datetime, timezone
 
+from wsfed_caep.token_cache import slot_key
+
+
+def replay_key(issuer: str, assertion_id: str) -> str:
+    """What a replay cache records for an assertion: base64url(SHA-256(issuer, space, id)).
+
+    Stable across processes, so a shared replay cache still sees a second presentation.
+    """
+    return slot_key(None, f"{issuer} {assertion_id}")
+
 
 class MemoryReplayCache:
     """One process's memory. A full cache of still-live assertions refuses the next one.
@@ -39,3 +49,9 @@ class MemoryReplayCache:
         expires_ms = int(expires_at.timestamp() * 1000)
         self._entries[assertion_id] = expires_ms
         return False
+
+    def __repr__(self) -> str:
+        with self._lock:
+            return f"MemoryReplayCache({len(self._entries)} entries)"
+
+    __str__ = __repr__

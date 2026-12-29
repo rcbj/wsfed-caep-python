@@ -17,7 +17,15 @@ from wsfed_caep.config import read_config_file, resolve_config
 from wsfed_caep.errors import WsFedError
 from wsfed_caep.metadata import IdpMetadata
 from wsfed_caep.relying_party import RelyingParty
-from wsfed_caep.replay import MemoryReplayCache
+from wsfed_caep.replay import MemoryReplayCache, replay_key
+from wsfed_caep.token_cache import (
+    CacheKeyProvider,
+    CallbackCacheKeyProvider,
+    MemoryRecordStore,
+    RandomCacheKeyProvider,
+    StaticCacheKeyProvider,
+    harden_process,
+)
 from wsfed_caep.ssf import (
     CAEP_EVENTS,
     DEFAULT_ENDING_EVENTS,
@@ -37,6 +45,13 @@ __version__ = "0.1.1"
 
 __all__ = [
     "CAEP_EVENTS",
+    "CacheKeyProvider",
+    "CallbackCacheKeyProvider",
+    "MemoryRecordStore",
+    "RandomCacheKeyProvider",
+    "StaticCacheKeyProvider",
+    "harden_process",
+    "replay_key",
     "DEFAULT_ENDING_EVENTS",
     "DEFAULT_EVENTS_REQUESTED",
     "DEFAULT_SUBJECT_ATTRIBUTE",

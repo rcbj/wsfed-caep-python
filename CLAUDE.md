@@ -27,6 +27,10 @@ Omitted or `true` means on. The resolved configuration omits `signals` in that c
 
 **Plain http (#13).** `send()` in `src/wsfed_caep/http_client.py` is the one place every fetch goes through (metadata URL, SSF configuration, JWKS, stream and poll). It refuses a URL with whitespace or a control character, and plain `http://` to a host that is not loopback (`127.0.0.0/8`, `::1`, `localhost`, by `is_loopback_host()` on the urlsplit hostname), before any lookup or connection, keeping the fetch's `WsFedError` code and naming only `http://host[:port]`; userinfo is never loopback. `http.client` follows no redirect, so there is no redirect target to check. No opt-out. `tests/test_plain_http.py` covers it; `http://0.0.0.0:<port>` reaches a 127.0.0.1 listener on Linux, so its tripwire listener proves no connection is opened.
 
+## Session state
+
+`docs/session-state.md` is the page; keep it in step with the code. `ssf/session_index.py`'s `MemorySessionIndex` is a `token_cache.SealedCache` (AES-256-GCM envelopes, AAD `iya-token-cache/v1` + namespace + slot + kid, HMAC slot keys, `sub`/`email`/`sid` indexes in the same store, idle and absolute lifetimes and the session's `expires_at` checked at read, compare-and-set writes) over a `MemoryRecordStore` with a `RandomCacheKeyProvider` by default; `store=` and `cache_key_provider=` share it between processes. `peek` and `take` read without the expiry check. `token.py` hands the replay cache `replay.replay_key(issuer, id)`, never the id. `DEFAULT_ENDING_EVENTS` includes `identifier-changed`; `credential-change` does not end a session. `harden_process()` is opt-in, never called by the library.
+
 ## Tests
 
 ```bash

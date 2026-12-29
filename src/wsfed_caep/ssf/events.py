@@ -49,14 +49,21 @@ DEFAULT_EVENTS_REQUESTED = (
     EVENT["credential_compromise"],
     EVENT["sessions_revoked"],
     EVENT["account_credential_change_required"],
+    EVENT["identifier_changed"],
 )
 
+# The events that end the person's sessions: the receiver calls on_end_sessions and removes them
+# from the session index, through its store, so every process sharing it sees the removal.
+# identifier-changed ends them because they are indexed under the identifier that changed.
+# credential-change and token-claims-change do not: the relying party caches no token or claim
+# a new sign-in would replace, and the person stays signed in.
 DEFAULT_ENDING_EVENTS = (
     EVENT["session_revoked"],
     EVENT["account_disabled"],
     EVENT["account_purged"],
     EVENT["credential_compromise"],
     EVENT["sessions_revoked"],
+    EVENT["identifier_changed"],
 )
 
 

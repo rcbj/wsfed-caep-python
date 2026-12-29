@@ -22,6 +22,13 @@ class ResolvedConfig:
     def __init__(self, **kwargs):
         self.__dict__.update(kwargs)
 
+    def __repr__(self):
+        """The settings with every private key, secret and password replaced."""
+        from wsfed_caep.token_cache import redact
+        return f"ResolvedConfig({redact(dict(self.__dict__))!r})"
+
+    __str__ = __repr__
+
     def ssf_tls_client(self) -> tuple[str, str] | None:
         """The PEM chain (leaf first) and private key the receiver authenticates with.
 
