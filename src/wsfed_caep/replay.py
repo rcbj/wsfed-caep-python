@@ -7,6 +7,35 @@ from __future__ import annotations
 import threading
 from datetime import datetime, timezone
 
+from wsfed_caep.token_cache import slot_key
+
+
+def replay_key(issuer: str, assertion_id: str) -> str:
+    """What a replay cache records for an assertion: base64url(SHA-256(issuer, space, id)).
+
+    Stable across processes, so a shared replay cache still sees a second presentation.
+    """
+    return slot_key(None, f"{issuer} {assertion_id}")
+
+
+def legacy_replay_key(issuer: str, assertion_id: str) -> str:
+    """What releases before 0.2.0 recorded: the issuer, a space and the ID, unhashed."""
+    return f"{issuer} {assertion_id}"
+
+
+def check_and_record(cache, issuer: str, assertion_id: str, expires_at, legacy_replay_keys: bool = True) -> bool:
+    """Whether the assertion was accepted before; records it (by replay_key) when it was not.
+
+    With legacy_replay_keys (the default in this release), the key an earlier release recorded
+    is checked and recorded too, with the cache's own check_and_record, so it is as atomic as
+    that is: during a rolling upgrade over a shared replay cache, an assertion an older node
+    accepted is not accepted again by a newer one, nor the other way round. A later release
+    turns the default off once no older node can be running.
+    """
+    if legacy_replay_keys and cache.check_and_record(legacy_replay_key(issuer, assertion_id), expires_at):
+        return True
+    return bool(cache.check_and_record(replay_key(issuer, assertion_id), expires_at))
+
 
 class MemoryReplayCache:
     """One process's memory. A full cache of still-live assertions refuses the next one.
@@ -39,3 +68,9 @@ class MemoryReplayCache:
         expires_ms = int(expires_at.timestamp() * 1000)
         self._entries[assertion_id] = expires_ms
         return False
+
+    def __repr__(self) -> str:
+        with self._lock:
+            return f"MemoryReplayCache({len(self._entries)} entries)"
+
+    __str__ = __repr__
