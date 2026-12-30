@@ -16,6 +16,7 @@ from wsfed_caep.http_client import send
 from wsfed_caep.ssf.events import DEFAULT_ENDING_EVENTS, DEFAULT_EVENTS_REQUESTED, EVENT, subject_of
 from wsfed_caep.ssf.jws import verify_compact_jws
 from wsfed_caep.ssf.session_index import MemorySessionIndex, tracked_from
+from wsfed_caep.token_cache import KeyUnavailableError
 
 POLL_METHOD = "urn:ietf:rfc:8936"
 
@@ -274,8 +275,12 @@ class SignalsReceiver:
             self._subject_call(True, session)
 
     def untrack(self, local_id: str) -> None:
-        """Stops tracking a local session and removes the subject when it was the last one."""
-        self._forget(local_id)
+        """Forgets a local session at sign-out. A key problem never fails the sign-out: it is
+        logged, and the session the index could not read is removed without a Remove Subject."""
+        try:
+            self._forget(local_id)
+        except KeyUnavailableError as err:
+            self._log.warn(f"ssf: untrack could not read every record it touched ({type(err).__name__})")
 
     def on(self, event_type: str, handler):
         self._handlers.setdefault(event_type, []).append(handler)
@@ -531,15 +536,26 @@ class SignalsReceiver:
         # account-wide event (account-disabled, credential-compromise, ...) ends every session of
         # the user, and of the named session too.
         if event_type == EVENT["session_revoked"] and subject.get("idp_session"):
-            return self._index.by_idp_session(subject["idp_session"])
+            return list(self._lookup("sid", subject["idp_session"]))
         found = []
         if subject.get("person"):
-            found = list(self._index.by_person(subject["person"]))
+            found = list(self._lookup("sub", subject["person"]))
         elif subject.get("email"):
-            found = list(self._index.by_email(subject["email"]))
+            found = list(self._lookup("email", subject["email"]))
         if subject.get("idp_session"):
-            found += [one for one in self._index.by_idp_session(subject["idp_session"]) if one not in found]
+            found += [one for one in self._lookup("sid", subject["idp_session"]) if one not in found]
         return found
+
+    def _lookup(self, kind: str, value) -> list:
+        """A SET's lookup: through the index's find_strict() when it has one, so a listed session
+        under a key this process does not hold raises (and the SET goes through the bound and the
+        retry list) rather than being left out."""
+        strict = getattr(self._index, "find_strict", None)
+        if callable(strict):
+            return strict(kind, value)
+        if kind == "sid":
+            return self._index.by_idp_session(value)
+        return self._index.by_email(value) if kind == "email" else self._index.by_person(value)
 
     def verify(self, state: str | None = None) -> None:
         endpoint = (self._config or {}).get("verification_endpoint") if self._config else None
@@ -659,8 +675,9 @@ class SignalsReceiver:
             self._log.error(f"ssf: onEndSessions threw for {event.type} (SET {event.jti} is still acknowledged): {err}")
 
     def _retried_forget(self, local_id: str, when: float, event) -> None:
-        """A local retry of a session's removal; the callback is told once it is removed."""
-        if self._forget(local_id, created_before=when):
+        """A local retry of a session's removal; the callback is told once no session tracked by
+        the SET's time remains (removed now, or already gone), and not when a newer one is kept."""
+        if self._forget(local_id, created_before=when) or not self._index.contains(local_id):
             self._tell_ended([local_id], event)
 
     def _retry_lifetime(self) -> float:
@@ -678,9 +695,16 @@ class SignalsReceiver:
             # session, so a concurrent re-track under another person retries.
             key = self._key_of(local_id)
             if key is None:
-                # Not found by peek(): taken anyway, so a session under a key this process does
-                # not hold raises (and goes through the bound) rather than being skipped.
-                return self._forget_held(local_id, created_before)
+                # Not found by peek(): only a record this process cannot read is removed here
+                # (or, for a retry, raises); a session tracked meanwhile is taken under its
+                # person's lock on the next turn.
+                drop = getattr(self._index, "drop_unreadable", None)
+                if not callable(drop):
+                    return False
+                state = drop(local_id, raise_instead=created_before is not None)
+                if state is None:
+                    continue
+                return bool(state)
             with self._subject_locks.held(key):
                 if self._key_of(local_id) != key:
                     continue
