@@ -484,8 +484,10 @@ def test_a_local_retry_ends_only_sessions_tracked_by_the_sets_iat_plus_the_toler
 
 def test_a_lookup_failure_leaves_the_set_to_be_delivered_again_then_is_refused_and_retried(stub):
     ended = []
-    receiver = SignalsReceiver(stub.url, lambda ids, event=None: ended.append(list(ids)),
+    receiver = SignalsReceiver(stub.url, lambda ids, event=None: (ended.append(list(ids)), events.append(event)),
                                log=_Log())
+    events = []
+    before = int(time.time())
     receiver.start()
     receiver.stop()
     receiver.track("L-m1", _login("mia", "IDP-M1"))
@@ -510,6 +512,7 @@ def test_a_lookup_failure_leaves_the_set_to_be_delivered_again_then_is_refused_a
     receiver.poll_once()
     assert not receiver._index.contains("L-m1")
     assert ended == [["L-m1"]]
+    assert events and before <= events[0].iat <= int(time.time()), "the SET's own iat, not the retry bound"
 
 
 def test_the_librarys_removals_run_before_a_callback_that_throws_and_the_set_is_acknowledged(stub):
@@ -596,3 +599,45 @@ def test_a_poll_spends_a_bounded_turn_on_the_retry_list_and_every_entry_gets_one
     idle.add("e", failing("x"), float("inf"))
     idle.run(0.0)
     assert "x" not in tried
+
+
+def test_a_set_ending_two_sessions_tells_the_callback_of_the_first_when_the_second_fails(stub):
+    ended = []
+    receiver = SignalsReceiver(stub.url, lambda ids, event=None: ended.append(list(ids)),
+                               log=_Log())
+    receiver.start()
+    receiver.stop()
+    receiver.track("L-r1", _login("ray", "IDP-R1"))
+    receiver.track("L-r2", _login("ray", "IDP-R2"))
+    real = receiver._index.take
+    calls = []
+
+    def take(local_id, **kwargs):
+        calls.append(local_id)
+        if len(calls) == 2:  # the second session's removal fails once
+            raise ConnectionError("the store is down")
+        return real(local_id, **kwargs)
+
+    receiver._index.take = take
+    jti = _set(stub, EVENT["account_disabled"], {"format": "iss_sub", "iss": stub.url, "sub": "urn:uuid:ray"})
+    receiver.poll_once()
+    assert ended == [[calls[0]]], "told of the session removed before the failure"
+    assert jti not in stub.acked and jti not in stub.errs
+    receiver.poll_once()
+    receiver.poll_once()
+    assert ended == [[calls[0]], [calls[1]]]
+    assert sorted(calls[:2]) == ["L-r1", "L-r2"]
+    assert jti in stub.acked
+
+
+def test_the_retry_time_is_the_earlier_of_iat_and_the_first_failure():
+    from wsfed_caep.ssf import receiver as receiver_module
+
+    assert receiver_module._set_time({"iat": 100}, 50.0) == 50.0
+    assert receiver_module._set_time({"iat": 100}, 150.0) == 100.0
+    assert receiver_module._set_time({}, 70.0) == 70.0
+    windows = receiver_module._FailureWindows()
+    assert windows.seen("j") is None
+    windows.first("j", 40.0)
+    windows.first("j", 90.0)
+    assert windows.seen("j") == 40.0, "the first failure, not the last delivery"
