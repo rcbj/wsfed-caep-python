@@ -906,3 +906,30 @@ def test_an_iat_that_is_not_a_finite_number_is_refused(stub, iat):
     _poll_until(receiver, lambda: jti in stub.errs)
     assert "finite" in stub.errs[jti]["description"]
     assert receiver._index.contains("L-n1"), "an invalid SET ends nothing"
+
+
+def test_an_account_wide_event_naming_only_a_session_ends_every_session_of_its_owner(stub):
+    ended = []
+    receiver = SignalsReceiver(stub.url, lambda ids, event=None: ended.extend(ids), log=_Log())
+    receiver.start()
+    receiver.stop()
+    receiver.track("L-o1", _login("ola", "IDP-O1"))
+    receiver.track("L-o2", _login("ola", "IDP-O2"))
+    receiver.track("L-p1", _login("pat", "IDP-P1"))
+    jti = _set(stub, EVENT["account_disabled"], {"format": "complex", "session": {"format": "opaque", "id": "IDP-O1"}})
+    _poll_until(receiver, lambda: jti in stub.acked)
+    assert sorted(ended) == ["L-o1", "L-o2"], "every session of the person who owns it"
+    assert receiver._index.contains("L-p1")
+
+
+def test_an_account_wide_event_naming_only_a_session_with_no_owner_ends_that_session(stub):
+    ended = []
+    receiver = SignalsReceiver(stub.url, lambda ids, event=None: ended.extend(ids), log=_Log())
+    receiver.start()
+    receiver.stop()
+    receiver._index.add({"local_id": "L-u1", "idp_session": "IDP-U1", "expires_at": None})
+    receiver.track("L-p1", _login("pat", "IDP-P1"))
+    jti = _set(stub, EVENT["account_disabled"], {"format": "complex", "session": {"format": "opaque", "id": "IDP-U1"}})
+    _poll_until(receiver, lambda: jti in stub.acked)
+    assert ended == ["L-u1"]
+    assert receiver._index.contains("L-p1")
