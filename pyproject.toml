@@ -14,8 +14,14 @@ authors = [{ name = "Iya CyberSecurity Solutions, LLC" }]
 keywords = ["ws-federation", "wsfed", "saml2", "caep", "risc", "shared-signals"]
 dependencies = [
   "cryptography>=50",
+  "joserfc>=1.8.0,<2",
+  # python-xmlsec imports only beside an lxml built on the same libxml2: these two ranges are
+  # the pair whose wheels share libxml2 2.14.6 (tests/test_providers.py and the xmlsec-pair and
+  # xmlsec-newest CI jobs check it). Move lxml's range only together with xmlsec's.
+  "lxml>=6.2.1,<6.3",
   "pqcrypto>=1.0.0",
-  "lxml>=5",
+  "signxml>=5.6.1,<6",
+  "xmlsec>=1.3.18,<1.4",
 ]
 
 [project.optional-dependencies]

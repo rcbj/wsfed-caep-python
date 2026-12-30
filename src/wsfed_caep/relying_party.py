@@ -29,22 +29,28 @@ class LoginRequest:
 
 
 class RelyingParty:
-    def __init__(self, config: ResolvedConfig, idp: IdpMetadata | None = None, replay_cache=None):
+    def __init__(self, config: ResolvedConfig, idp: IdpMetadata | None = None, replay_cache=None,
+                 legacy_replay_keys: bool = True):
         self.config = config
         self._idp = idp
         self._replay_cache = replay_cache or MemoryReplayCache()
+        # Also check the unhashed key releases before 0.2.0 recorded (rolling upgrades over a
+        # shared replay cache); docs/session-state.md.
+        self._legacy_replay_keys = bool(legacy_replay_keys)
         self._pep = None
 
     @classmethod
-    def create(cls, config: dict, replay_cache=None, base_dir: str | None = None) -> "RelyingParty":
-        party = cls(resolve_config(config, base_dir), None, replay_cache)
+    def create(cls, config: dict, replay_cache=None, base_dir: str | None = None,
+               legacy_replay_keys: bool = True) -> "RelyingParty":
+        party = cls(resolve_config(config, base_dir), None, replay_cache, legacy_replay_keys)
         party.refresh_metadata()
         party._start_pep()
         return party
 
     @classmethod
-    def from_file(cls, path: str, overrides: dict | None = None, replay_cache=None) -> "RelyingParty":
-        party = cls(read_config_file(path, overrides), None, replay_cache)
+    def from_file(cls, path: str, overrides: dict | None = None, replay_cache=None,
+                  legacy_replay_keys: bool = True) -> "RelyingParty":
+        party = cls(read_config_file(path, overrides), None, replay_cache, legacy_replay_keys)
         party.refresh_metadata()
         party._start_pep()
         return party
@@ -205,6 +211,7 @@ class RelyingParty:
             "clock_skew_ms": self.config.clock_skew_ms,
             "want_assertions_encrypted": self.config.want_assertions_encrypted,
             "replay_cache": self._replay_cache,
+            "legacy_replay_keys": self._legacy_replay_keys,
         })
         if got_id is not None:
             token.request_id = got_id

@@ -43,6 +43,8 @@ The generated certificate's subject is `CN=wsfed-caep-python demo RP` (or `--cn`
 
 What this library verifies, what it signs, and what it encrypts or decrypts is in [Signature and encryption algorithms](docs/algorithms.md).
 
+The cryptography is done by maintained libraries: [joserfc](https://pypi.org/project/joserfc/) for the Security Event Token JWS, [signxml](https://pypi.org/project/signxml/) for XML Signature and [python-xmlsec](https://pypi.org/project/xmlsec/) for XML Encryption. The algorithms those libraries do not support yet (SLH-DSA, the composite ML-DSA JWS algorithms, ML-DSA as a JWS, ECDH-ES and ML-KEM key transport) are this library's own code behind the same checks. `src/wsfed_caep/providers.py` is the one table that says which is which, and [Providers](docs/algorithms.md#providers) lists it.
+
 ## Embedded PEP
 
 Ask iya-sts's authorization policy whether a signed-in person may act on a resource, through the embedded Remote PEP (the shared [`iya-pep`](https://github.com/rcbj/iya-pep-python) package; iya-sts [#1206](https://github.com/rcbj/iya-sts/issues/1206)). **[docs/remote-pep.md](docs/remote-pep.md) is the full guide**: setting up iya-sts, choosing `central` or `local`, every configuration member, obligations, policy-change events, operating it and troubleshooting.
@@ -67,6 +69,8 @@ The section is off unless present. A section without `mode` is `local`. `pdpUrl`
 - **One `RelyingParty` is shared by every request thread.** `login`, `handle_reply`, `logout`, `metadata` and the PEP calls may be called from any number of threads at once. An assertion is accepted once even when several threads present it together: `MemoryReplayCache` checks and records in one step under a lock.
 - **One `SignalsReceiver` is shared too.** `track` and `untrack` may be called from request threads while the poll thread ends sessions. Calls about the same person are serialised, index change and Add or Remove Subject together, so the transmitter's last word on a person matches whether they are signed in; calls about different people do not wait for each other.
 - **A replacement replay cache or session index must be thread-safe.** It is called from request threads and the poll thread at once, and must make each method atomic, as the memory ones do. An index that also offers `peek(local_id)` lets the receiver serialise per person; one without it is serialised as a whole.
+- **The session index is sealed and keyed by HMAC.** `MemorySessionIndex` encrypts each session with AES-256-GCM under a random in-memory key, keys it and its person, email and IdP-session indexes by HMAC, checks an absolute lifetime (30 days; the idle timeout is off by default, so a revocation always finds the session) at read, and writes by compare-and-set. Give it `store=` and `cache_key_provider=` to share it between processes, so a Shared Signals event received by one ends the sessions in all. The replay cache records a hash of the assertion id. [Session state](docs/session-state.md) lists every option and default.
+- **The cryptographic libraries are set up once.** The post-quantum JWS algorithms are registered with joserfc when `wsfed_caep` is imported and never changed afterwards; signxml and python-xmlsec get a fresh verifier or context per call. `tests/test_providers.py` verifies and decrypts with both kinds of provider from barrier-started threads.
 - **The demo** builds its application once, before it listens, and ends only the sessions of the person a session-revoked event names.
 
 ## Tests
@@ -156,7 +160,7 @@ All of it is public; none of it is a secret.
 
 ## Layout
 
-- `src/wsfed_caep/` library (`pep.py` builds the embedded PEP when a section is present)
+- `src/wsfed_caep/` library (`pep.py` builds the embedded PEP when a section is present; `providers.py` is the algorithm table, `ssf/jose.py`, `xmldsig.py` and `xmlenc.py` the providers)
 - `tests/` pytest, fixtures, stub identity provider, the AuthZEN table
 - `demo/app.py` stdlib HTTP demo
 - `docs/remote-pep.md` the embedded PEP
